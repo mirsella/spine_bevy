@@ -100,23 +100,49 @@ pub fn ensure_spine_render_marker(
 /// updates and applies its [`spine_runtime::AnimationState`], collects keyframe events,
 /// updates world transforms with the component's [`spine_runtime::Physics`] mode, and
 /// renders into its [`spine_runtime::render::SkeletonRenderer`]. Runs in parallel over skeletons.
+#[allow(clippy::type_complexity)]
 pub fn tick_spine_skeletons(
     time: Res<Time>,
-    mut query: Query<&mut SpineSkeleton, With<SpineInitialized>>,
+    mut query: Query<
+        (
+            Entity,
+            &mut SpineSkeleton,
+            &crate::SpinePoseCache,
+            Ref<Visibility>,
+            Has<SpineRender3d>,
+        ),
+        With<SpineInitialized>,
+    >,
+    culling: crate::pose::Culling,
 ) {
     let base_dt = time.delta_secs();
-    query.par_iter_mut().for_each(|mut sk| {
-        if sk.paused {
-            return;
-        }
-        let scale = sk.time_scale;
-        let physics = sk.physics;
-        let Some(state) = sk.state.as_mut() else {
-            return;
-        };
-
-        let dt = base_dt * scale;
-        state.update(dt, physics);
-        let _ = state.renderer.render(&state.skeleton);
-    });
+    query
+        .par_iter_mut()
+        .for_each(|(entity, mut sk, cache, visible, is_3d)| {
+            if sk.paused {
+                return;
+            }
+            let dt = base_dt * sk.time_scale;
+            let idle = sk.time_scale == 0.0 || *visible == Visibility::Hidden;
+            let physics = sk.physics;
+            let edited = sk.is_changed() || visible.is_changed();
+            let Some(state) = sk.bypass_change_detection().state.as_mut() else {
+                return;
+            };
+            let drawn = if is_3d {
+                !state.materials_3d.is_empty()
+            } else {
+                !state.materials.is_empty()
+            };
+            if !edited
+                && drawn
+                && cache.can_reuse(state, idle, entity, &culling, || Some(&state.children))
+            {
+                state.advance_events(dt);
+                return;
+            }
+            state.update(dt, physics);
+            state.renderer.render(&state.skeleton);
+            sk.set_changed();
+        });
 }

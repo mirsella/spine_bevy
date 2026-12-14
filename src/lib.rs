@@ -103,8 +103,10 @@ mod game;
 #[cfg(feature = "game")]
 pub use game::*;
 mod native;
+mod pose;
 #[cfg(feature = "game")]
 pub use native::*;
+pub use pose::SpinePoseCache;
 
 #[cfg(not(feature = "game"))]
 use bevy::asset::AssetApp;
@@ -167,6 +169,14 @@ impl Plugin for SpinePlugin {
             .add_plugins(MaterialPlugin::<SpineMaterial3d>::default())
             .add_message::<SpineStateEvent>()
             .add_message::<SpineKeyframeEvent>()
+            .add_systems(
+                PostUpdate,
+                pose::refresh_draw_depth
+                    .after(TransformSystems::Propagate)
+                    .before(
+                        bevy::sprite_render::check_entities_needing_specialization::<SpineMaterial>,
+                    ),
+            )
             .configure_sets(
                 Update,
                 (

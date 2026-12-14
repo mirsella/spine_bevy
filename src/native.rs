@@ -59,6 +59,12 @@ impl SpineSkeletonState {
         self.skeleton.update(dt);
         self.skeleton.update_world_transform(physics);
     }
+
+    pub(crate) fn advance_events(&mut self, dt: f32) {
+        self.animation_state.update(dt);
+        self.animation_state.apply_events(&mut self.events);
+        self.skeleton.update(dt);
+    }
 }
 
 /// A track lifecycle or authored event emitted by an animation state.
@@ -93,7 +99,7 @@ pub fn drain_spine_events(
         // Draining notifications is not a pose edit.
         let state = &mut sk.bypass_change_detection().0;
         #[cfg(not(feature = "game"))]
-        let Some(state) = sk.state.as_mut() else {
+        let Some(state) = sk.bypass_change_detection().state.as_mut() else {
             continue;
         };
         state.animation_state.drain_events_into(&mut events);

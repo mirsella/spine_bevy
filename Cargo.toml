@@ -24,7 +24,7 @@ webgpu = ["bevy/webgpu"]
 bevy = { version = "0.19", default-features = false, features = ["bevy_log", "bevy_render", "bevy_asset", "bevy_sprite", "bevy_sprite_render"] }
 bevy_sprite_render = { version = "0.19", optional = true }
 bytemuck = { version = "1.24", features = ["derive"], optional = true }
-spine_runtime = { git = "https://github.com/mirsella/spine_runtime", rev = "36b0a0355f193e635294d660acc262fce5ef5801" }
+spine_runtime = { git = "https://github.com/mirsella/spine_runtime", rev = "81ad1df5f6f713beefe743e010f1f0f938b08ae7" }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 

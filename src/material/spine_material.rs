@@ -14,7 +14,7 @@ use crate::material::shared::{SpineBlendMode, SpineColors, SpineMaterialKey};
 /// 2D material for one render command of a
 /// [`SpineRender2d`](crate::SpineRender2d) skeleton. Expects a
 /// premultiplied-alpha atlas page.
-#[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
+#[derive(Asset, AsBindGroup, TypePath, Clone, Debug, PartialEq)]
 #[bind_group_data(SpineMaterialKey)]
 pub struct SpineMaterial {
     /// The command's colors. Uniform per command because the runtime's

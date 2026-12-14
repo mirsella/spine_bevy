@@ -13,7 +13,7 @@ use self::{
     materials::{DARK_COLOR_ATTRIBUTE, SHADER_HANDLE, SpineMaterialPlugin},
     textures::{SpineAtlasStatus, SpineTextures},
 };
-use crate::SpineSkeletonState;
+use crate::{SpinePoseCache, SpineSkeletonState};
 use bevy::{
     asset::{AssetPath, RenderAssetUsages, load_internal_binary_asset},
     camera::{primitives::Aabb, visibility::RenderLayers},
@@ -141,6 +141,12 @@ impl Plugin for SpinePlugin {
         }
 
         app.add_plugins(direct_render::SpineDirectRenderPlugin)
+            .add_systems(
+                PostUpdate,
+                crate::pose::refresh_draw_depth
+                    .after(TransformSystems::Propagate)
+                    .before(bevy::asset::AssetEventSystems),
+            )
             .register_type::<Crossfades>()
             .register_type::<SkeletonDataHandle>()
             .register_type::<Spine>()
@@ -230,6 +236,7 @@ impl Plugin for SpinePlugin {
 /// [`SkeletonDataHandle`], since Spine assets may not yet be loaded. Querying for this component
 /// type guarantees that all entities containing it have a Spine rig that is ready to use.
 #[derive(Component, Reflect, Deref, DerefMut)]
+#[require(SpinePoseCache)]
 #[reflect(Component, from_reflect = false)]
 pub struct Spine(#[reflect(ignore)] pub SpineSkeletonState);
 
@@ -263,10 +270,8 @@ struct SpineMeshesUpdateState {
     direct_pool: bool,
     has_renderable_geometry: bool,
     write: bool,
-    dirty: bool,
     pose_deferred: bool,
-    // `None` means no mesh update has been attempted yet.
-    culled_frames: Option<u32>,
+    initialized: bool,
 }
 
 /// Keep bone and slot poses current even when the renderer is culled. Use on
@@ -315,11 +320,8 @@ pub struct SpineSettings {
     pub default_materials: bool,
     /// The drawer this Spine should use to create its meshes.
     pub drawer: SpineDrawer,
-    /// Keep rebuilding meshes even when all mesh children are currently out of view.
-    ///
-    /// Defaults to `false` to reduce CPU work for large numbers of off-screen skeletons.
-    /// Hidden skeletons perform one initial mesh update. Set this to `true` if off-screen meshes
-    /// must stay fully up to date after that initial update.
+    /// Keep posing hidden and offscreen animations, for example in UI render targets.
+    /// Frozen playback still reuses unchanged poses.
     pub update_meshes_when_invisible: bool,
     /// Upload 2D Spine geometry through a direct render path instead of mutating [`Mesh`] assets.
     ///
@@ -812,4 +814,5 @@ pub mod prelude {
         SpineMeshState, SpinePlugin, SpineReadyEvent, SpineSet, SpineSettings, SpineSystem,
         SpineTexturePathResolver,
     };
+    pub use crate::SpinePoseCache;
 }

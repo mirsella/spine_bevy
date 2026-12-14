@@ -30,7 +30,7 @@ pub struct SpineRender3d;
 /// has loaded, its runtime state ([`Skeleton`], [`AnimationState`],
 /// [`spine_runtime::render::SkeletonRenderer`]).
 #[derive(Component)]
-#[require(Transform, Visibility)]
+#[require(Transform, Visibility, crate::SpinePoseCache)]
 pub struct SpineSkeleton {
     /// Strong handle; keeps the asset loaded while the component exists.
     /// Replacing it after init keeps the old runtime state; spawn a new
@@ -39,8 +39,8 @@ pub struct SpineSkeleton {
     /// `None` until [`crate::systems::initialize_spine_skeletons`] runs after
     /// the asset loads.
     pub state: Option<SpineSkeletonState>,
-    /// Multiplies `Time::delta_secs` for animation and physics. 0 freezes
-    /// time but keeps applying and rendering the pose.
+    /// Multiplies `Time::delta_secs` for animation and physics. Zero freezes
+    /// time but still applies edits. See [`crate::SpinePoseCache`].
     pub time_scale: f32,
     /// Passed to [`Skeleton::update_world_transform`] each tick.
     pub physics: Physics,

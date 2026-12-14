@@ -207,7 +207,8 @@ fn direct_mesh_pool_draws_immediately_and_reuses_peak_capacity() {
                 .count(),
             active
         );
-        assert!(app.world().resource::<Assets<Mesh>>().is_empty());
+        // All direct helpers share a single, immutable Material2d layout.
+        assert_eq!(app.world().resource::<Assets<Mesh>>().len(), 1);
     }
     let mut settings = app.world_mut().get_mut::<SpineSettings>(root).unwrap();
     settings.direct_2d_rendering = false;

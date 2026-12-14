@@ -21,182 +21,181 @@ const Z_OFFSET_PER_COMMAND: f32 = 0.001;
 
 /// Writes each [`SpineRender2d`] skeleton's render commands into one child
 /// `Mesh2d` + [`SpineMaterial`] per command. Children are spawned only when
-/// the command count grows; extras are hidden. Skips skeletons whose asset
-/// or atlas isn't loaded.
+/// the command count grows; extras are hidden. Skips paused skeletons and
+/// those whose asset or atlas isn't loaded.
+#[allow(clippy::type_complexity)]
 pub fn build_spine_meshes(
-    mut commands: Commands,
-    mut query: Query<(Entity, &mut SpineSkeleton), With<SpineRender2d>>,
+    commands: Commands,
+    query: Query<(Entity, &mut SpineSkeleton), (With<SpineRender2d>, Without<SpineRender3d>)>,
     atlases: Res<Assets<SpineAtlasAsset>>,
     skeleton_assets: Res<Assets<crate::asset::SpineSkeletonAsset>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<SpineMaterial>>,
-    mut child_vis: Query<&mut Visibility>,
+    meshes: ResMut<Assets<Mesh>>,
+    materials: ResMut<Assets<SpineMaterial>>,
+    child_vis: Query<&mut Visibility>,
 ) {
-    for (entity, mut sk) in &mut query {
-        let Some(skel_asset) = skeleton_assets.get(&sk.asset) else {
-            continue;
-        };
-        let Some(atlas) = atlases.get(&skel_asset.atlas) else {
-            continue;
-        };
-        let Some(state) = sk.state.as_mut() else {
-            continue;
-        };
-
-        let cmd_count = state.renderer.commands().len();
-        grow_child_buffers_2d(
-            &mut commands,
-            entity,
-            state,
-            cmd_count,
-            &mut meshes,
-            &mut materials,
-        );
-
-        for i in 0..cmd_count {
-            let cmd = &state.renderer.commands()[i];
-            let tex = atlas
-                .pages
-                .get(cmd.texture.0 as usize)
-                .cloned()
-                .unwrap_or_default();
-
-            if let Some(mesh) = meshes.get_mut(&state.meshes[i]) {
-                write_mesh_from_command(mesh.into_inner(), cmd);
-            }
-            if let Some(mut mat) = materials.get_mut(&state.materials[i]) {
-                mat.texture = tex;
-                mat.colors = colors_from_command(cmd);
-                mat.blend_mode = SpineBlendMode::from(cmd.blend_mode);
-            }
-            if let Ok(mut vis) = child_vis.get_mut(state.children[i]) {
-                *vis = Visibility::Visible;
-            }
-        }
-
-        for &child in &state.children[cmd_count..] {
-            if let Ok(mut vis) = child_vis.get_mut(child) {
-                *vis = Visibility::Hidden;
-            }
-        }
-    }
+    build_meshes(
+        commands,
+        query,
+        atlases,
+        skeleton_assets,
+        meshes,
+        materials,
+        child_vis,
+    );
 }
 
 /// [`build_spine_meshes`] for [`SpineRender3d`] skeletons: children carry
 /// `Mesh3d` + [`SpineMaterial3d`]. Vertices are `(x, y, 0)` in the entity's
 /// local space.
 pub fn build_spine_meshes_3d(
+    commands: Commands,
+    query: Query<(Entity, &mut SpineSkeleton), With<SpineRender3d>>,
+    atlases: Res<Assets<SpineAtlasAsset>>,
+    skeleton_assets: Res<Assets<crate::asset::SpineSkeletonAsset>>,
+    meshes: ResMut<Assets<Mesh>>,
+    materials: ResMut<Assets<SpineMaterial3d>>,
+    child_vis: Query<&mut Visibility>,
+) {
+    build_meshes(
+        commands,
+        query,
+        atlases,
+        skeleton_assets,
+        meshes,
+        materials,
+        child_vis,
+    );
+}
+
+// Only the material storage and child components depend on the camera type.
+trait DrawMaterial: Asset + PartialEq + Sized {
+    fn handles(state: &mut SpineSkeletonState) -> &mut Vec<Handle<Self>>;
+    fn new(texture: Handle<Image>, colors: SpineColors, blend_mode: SpineBlendMode) -> Self;
+    fn child(mesh: Handle<Mesh>, material: Handle<Self>) -> impl Bundle;
+}
+
+impl DrawMaterial for SpineMaterial {
+    fn handles(state: &mut SpineSkeletonState) -> &mut Vec<Handle<Self>> {
+        &mut state.materials
+    }
+
+    fn new(texture: Handle<Image>, colors: SpineColors, blend_mode: SpineBlendMode) -> Self {
+        Self {
+            texture,
+            colors,
+            blend_mode,
+        }
+    }
+
+    fn child(mesh: Handle<Mesh>, material: Handle<Self>) -> impl Bundle {
+        (
+            Mesh2d(mesh),
+            MeshMaterial2d(material),
+            crate::pose::DrawDepth::default(),
+        )
+    }
+}
+
+impl DrawMaterial for SpineMaterial3d {
+    fn handles(state: &mut SpineSkeletonState) -> &mut Vec<Handle<Self>> {
+        &mut state.materials_3d
+    }
+
+    fn new(texture: Handle<Image>, colors: SpineColors, blend_mode: SpineBlendMode) -> Self {
+        Self {
+            texture,
+            colors,
+            blend_mode,
+        }
+    }
+
+    fn child(mesh: Handle<Mesh>, material: Handle<Self>) -> impl Bundle {
+        (Mesh3d(mesh), MeshMaterial3d(material))
+    }
+}
+
+fn build_meshes<M: DrawMaterial>(
     mut commands: Commands,
-    mut query: Query<(Entity, &mut SpineSkeleton), With<SpineRender3d>>,
+    mut query: Query<(Entity, &mut SpineSkeleton), impl bevy::ecs::query::QueryFilter>,
     atlases: Res<Assets<SpineAtlasAsset>>,
     skeleton_assets: Res<Assets<crate::asset::SpineSkeletonAsset>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<SpineMaterial3d>>,
+    mut materials: ResMut<Assets<M>>,
     mut child_vis: Query<&mut Visibility>,
 ) {
-    for (entity, mut sk) in &mut query {
+    for (parent, mut sk) in &mut query {
+        // Tick marks fresh poses changed. Updating handles here must not
+        // invalidate the cache on the next tick.
+        if sk.paused || !sk.is_changed() {
+            continue;
+        }
         let Some(skel_asset) = skeleton_assets.get(&sk.asset) else {
             continue;
         };
         let Some(atlas) = atlases.get(&skel_asset.atlas) else {
             continue;
         };
-        let Some(state) = sk.state.as_mut() else {
+        let Some(state) = sk.bypass_change_detection().state.as_mut() else {
             continue;
         };
 
-        let cmd_count = state.renderer.commands().len();
-        grow_child_buffers_3d(
-            &mut commands,
-            entity,
-            state,
-            cmd_count,
-            &mut meshes,
-            &mut materials,
-        );
+        // Switching pipelines invalidates the old children's mesh components.
+        if M::handles(state).len() != state.children.len() {
+            for child in state.children.drain(..) {
+                commands.entity(child).try_despawn();
+            }
+            state.meshes.clear();
+            state.materials.clear();
+            state.materials_3d.clear();
+        }
 
-        for i in 0..cmd_count {
+        let count = state.renderer.commands().len();
+        for i in 0..count {
             let cmd = &state.renderer.commands()[i];
-            let tex = atlas
+            let texture = atlas
                 .pages
                 .get(cmd.texture.0 as usize)
                 .cloned()
                 .unwrap_or_default();
+            let material = M::new(texture, colors_from_command(cmd), cmd.blend_mode.into());
+            if i == state.children.len() {
+                let mut mesh = empty_mesh();
+                write_mesh_from_command(&mut mesh, cmd);
+                let mesh = meshes.add(mesh);
+                let material = materials.add(material);
+                let child = commands
+                    .spawn((
+                        M::child(mesh.clone(), material.clone()),
+                        Transform::from_xyz(0.0, 0.0, i as f32 * Z_OFFSET_PER_COMMAND),
+                        Visibility::Inherited,
+                        ChildOf(parent),
+                    ))
+                    .id();
+                state.meshes.push(mesh);
+                M::handles(state).push(material);
+                state.children.push(child);
+                continue;
+            }
 
             if let Some(mesh) = meshes.get_mut(&state.meshes[i]) {
                 write_mesh_from_command(mesh.into_inner(), cmd);
             }
-            if let Some(mut mat) = materials.get_mut(&state.materials_3d[i]) {
-                mat.texture = tex;
-                mat.colors = colors_from_command(cmd);
-                mat.blend_mode = SpineBlendMode::from(cmd.blend_mode);
+            // Bevy emits Modified on mutable dereference, forcing re-extraction.
+            if let Some(mut current) = materials.get_mut(&M::handles(state)[i])
+                && *current != material
+            {
+                *current = material;
             }
             if let Ok(mut vis) = child_vis.get_mut(state.children[i]) {
-                *vis = Visibility::Visible;
+                vis.set_if_neq(Visibility::Inherited);
             }
         }
 
-        for &child in &state.children[cmd_count..] {
+        for &child in &state.children[count..] {
             if let Ok(mut vis) = child_vis.get_mut(child) {
-                *vis = Visibility::Hidden;
+                vis.set_if_neq(Visibility::Hidden);
             }
         }
-    }
-}
-
-fn grow_child_buffers_2d(
-    commands: &mut Commands,
-    parent: Entity,
-    state: &mut SpineSkeletonState,
-    cmd_count: usize,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<SpineMaterial>,
-) {
-    while state.meshes.len() < cmd_count {
-        let i = state.meshes.len();
-        let mesh_handle = meshes.add(empty_mesh());
-        let material_handle = materials.add(SpineMaterial::default());
-        let z = (i as f32) * Z_OFFSET_PER_COMMAND;
-        let child = commands
-            .spawn((
-                Mesh2d(mesh_handle.clone()),
-                MeshMaterial2d(material_handle.clone()),
-                Transform::from_xyz(0.0, 0.0, z),
-                Visibility::Hidden,
-                ChildOf(parent),
-            ))
-            .id();
-        state.meshes.push(mesh_handle);
-        state.materials.push(material_handle);
-        state.children.push(child);
-    }
-}
-
-fn grow_child_buffers_3d(
-    commands: &mut Commands,
-    parent: Entity,
-    state: &mut SpineSkeletonState,
-    cmd_count: usize,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<SpineMaterial3d>,
-) {
-    while state.meshes.len() < cmd_count {
-        let i = state.meshes.len();
-        let mesh_handle = meshes.add(empty_mesh());
-        let material_handle = materials.add(SpineMaterial3d::default());
-        let z = (i as f32) * Z_OFFSET_PER_COMMAND;
-        let child = commands
-            .spawn((
-                Mesh3d(mesh_handle.clone()),
-                MeshMaterial3d(material_handle.clone()),
-                Transform::from_xyz(0.0, 0.0, z),
-                Visibility::Hidden,
-                ChildOf(parent),
-            ))
-            .id();
-        state.meshes.push(mesh_handle);
-        state.materials_3d.push(material_handle);
-        state.children.push(child);
     }
 }
 

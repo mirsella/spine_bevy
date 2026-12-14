@@ -1,65 +1,55 @@
 use super::*;
+use bevy::camera::visibility::NoAutoAabb;
 use spine_runtime::{
     Physics,
     render::{RenderCommand, RenderOptions},
 };
 
-// Only a single, fully weighted, uninterrupted track can be sampled at an
-// arbitrary time without losing a mix, a constraint step or a final pose.
-fn simple_track(spine: &Spine) -> Option<&spine_runtime::TrackEntry> {
-    let state = &spine.animation_state;
-    if state.tracks().len() != 1 || !spine.skeleton.data().constraints.is_empty() {
-        return None;
-    }
-    state.current(0).filter(|track| {
-        track.alpha == 1.0
-            && track.delay <= 0.0
-            // A finite end needs one last zero-weight apply before removal.
-            && track.track_end == f32::MAX
-            && track.mixing_from.is_none()
-            && track.next.is_none()
-            && !track.is_empty_animation()
-    })
-}
-
 #[allow(clippy::type_complexity)]
 pub(super) fn tick_spine_skeletons(
     time: Res<Time>,
     mut query: Query<(
+        Entity,
         &mut Spine,
+        &SpinePoseCache,
         Option<&SpineSettings>,
         Option<&Visibility>,
         Option<&InheritedVisibility>,
         Option<&mut SpineMeshesUpdateState>,
         Has<SpineAlwaysPose>,
     )>,
+    culling: crate::pose::Culling,
+    children: Query<&Children>,
+    groups: Query<&Children, With<SpineMeshes>>,
 ) {
     let dt = time.delta_secs();
     query.par_iter_mut().for_each(
-        |(mut spine, settings, visibility, inherited, mut state, always_pose)| {
+        |(entity, mut spine, cache, settings, visibility, inherited, mut state, always_pose)| {
             if !always_pose
                 && !spine.is_changed()
                 && let (Some(settings), Some(state)) = (settings, state.as_deref_mut())
                 && !settings.spawn_bone_entities
-                && state.culled_frames.is_some()
-                && let Some(track) = simple_track(&spine)
+                && state.initialized
             {
-                let paused = spine.animation_state.time_scale == 0.0 || track.time_scale == 0.0;
-                let culled = !settings.update_meshes_when_invisible
-                    && (visibility == Some(&Visibility::Hidden)
-                        || (visibility == Some(&Visibility::Inherited)
-                            && inherited.is_some_and(|v| !v.get()))
-                        || state.culled_frames > Some(0));
-                if paused || culled {
-                    // Keep clocks and event delivery live, without invalidating the
-                    // mesh for an unchanged paused pose.
-                    let controller = &mut spine.bypass_change_detection().0;
-                    controller.animation_state.update(dt);
-                    controller
+                let frozen = spine.animation_state.time_scale == 0.0
+                    || spine
                         .animation_state
-                        .apply_events(&mut controller.events);
-                    controller.skeleton.update(dt);
-                    state.pose_deferred |= !paused;
+                        .current(0)
+                        .is_some_and(|track| track.time_scale == 0.0);
+                let hidden = visibility == Some(&Visibility::Hidden)
+                    || (visibility == Some(&Visibility::Inherited)
+                        && inherited.is_some_and(|v| !v.get()));
+                if (frozen || !settings.update_meshes_when_invisible)
+                    && cache.can_reuse(&spine, frozen || hidden, entity, &culling, || {
+                        children
+                            .get(entity)
+                            .ok()?
+                            .iter()
+                            .find_map(|id| groups.get(id).ok().map(|list| &list[..]))
+                    })
+                {
+                    spine.bypass_change_detection().advance_events(dt);
+                    state.pose_deferred = !frozen;
                     return;
                 }
             }
@@ -84,11 +74,12 @@ fn write_spine_mesh_aabb(
     }
 }
 
-fn write_mesh_indices(mesh: &mut Mesh, indices: &[u16]) {
+fn write_mesh_indices(mesh: &mut Mesh, draw: &RenderCommand) {
     if let Some(Indices::U16(existing)) = mesh.indices_mut() {
-        indices.clone_into(existing);
+        existing.clear();
+        existing.extend(indices(draw));
     } else {
-        mesh.insert_indices(Indices::U16(indices.to_vec()));
+        mesh.insert_indices(Indices::U16(indices(draw).collect()));
     }
 }
 
@@ -119,55 +110,26 @@ fn write_zero_normals(mesh: &mut Mesh, vertex_count: usize) {
     }
 }
 
-// Always build the first pose. Visibility is from the preceding frame and an
-// offscreen animated pose may later move into view even on a stationary root.
+// A reveal or a pose edit can happen after the animation tick. Catch up
+// before drawing, without delivering the same events twice.
 pub(super) fn prepare_geometry(
     mut roots: Query<(
         &mut Spine,
         Ref<SpineSettings>,
         Ref<Visibility>,
-        &InheritedVisibility,
-        &Children,
         &mut SpineMeshesUpdateState,
     )>,
-    groups: Query<Option<&Children>, With<SpineMeshes>>,
-    visibility: Query<&ViewVisibility, With<SpineMesh>>,
 ) {
-    roots.par_iter_mut().for_each(
-        |(mut spine, settings, visible, inherited, children, mut state)| {
-            state.write = false;
-            state.dirty |= spine.is_changed() || settings.is_changed() || state.pose_deferred;
-            if !state.dirty {
+    roots
+        .par_iter_mut()
+        .for_each(|(mut spine, settings, visible, mut state)| {
+            state.write = !state.initialized
+                || spine.is_changed()
+                || settings.is_changed()
+                || (state.pose_deferred && visible.is_changed());
+            if !state.write {
                 return;
             }
-            if !settings.update_meshes_when_invisible
-                && state.culled_frames.is_some()
-                && !visible.is_changed()
-            {
-                if *visible == Visibility::Hidden
-                    || (*visible == Visibility::Inherited && !inherited.get())
-                {
-                    return;
-                }
-                if state.has_renderable_geometry
-                    && !children
-                        .iter()
-                        .filter_map(|id| groups.get(id).ok().flatten())
-                        .any(|meshes| {
-                            meshes
-                                .iter()
-                                .any(|id| visibility.get(id).is_ok_and(|v| v.get()))
-                        })
-                {
-                    let count = state.culled_frames.get_or_insert(0);
-                    *count += 1;
-                    if *count < 60 {
-                        return;
-                    }
-                }
-            }
-            // A view can become visible after the tick, or request a periodic
-            // bounds refresh. Sample now without firing events a second time.
             let controller = &mut spine.bypass_change_detection().0;
             if state.pose_deferred {
                 controller.animation_state.pose(&mut controller.skeleton);
@@ -185,21 +147,20 @@ pub(super) fn prepare_geometry(
                 }
                 SpineDrawer::None => &[],
             };
-            state.write = true;
-            state.dirty = false;
-            state.culled_frames = Some(0);
             state.has_renderable_geometry = !draws.is_empty();
-        },
-    );
+            state.initialized = true;
+        });
 }
 
 // Keep one helper per peak batch, not per slot. The deferred flush in the
 // chain makes new helpers available to write_geometry in the same frame.
+#[allow(clippy::type_complexity)]
 pub(super) fn grow_pool(
     mut commands: Commands,
     groups: Query<(Entity, &ChildOf, Option<&Children>, Option<&RenderLayers>), With<SpineMeshes>>,
     mut roots: Query<(&Spine, &SpineSettings, &mut SpineMeshesUpdateState)>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut layout: Local<Option<Handle<Mesh>>>,
 ) {
     for (group, parent, children, layers) in &groups {
         let spine_entity = parent.parent();
@@ -221,7 +182,9 @@ pub(super) fn grow_pool(
         }
         for index in capacity..spine.renderer.commands().len() {
             let handle = if settings.direct_2d_rendering {
-                Handle::default()
+                layout
+                    .get_or_insert_with(|| meshes.add(direct_render::layout_mesh()))
+                    .clone()
             } else {
                 meshes.add(Mesh::new(
                     PrimitiveTopology::TriangleList,
@@ -242,7 +205,9 @@ pub(super) fn grow_pool(
                 Transform::from_xyz(0., 0., index as f32 * 0.001),
             ));
             if settings.direct_2d_rendering {
-                child.insert((SpineDirectMesh::default(), NoAutomaticBatching));
+                child.insert((SpineDirectMesh::default(), NoAutoAabb, NoAutomaticBatching));
+            } else {
+                child.insert(crate::pose::DrawDepth::default());
             }
             if let Some(layers) = layers {
                 child.insert(layers.clone());
@@ -251,32 +216,40 @@ pub(super) fn grow_pool(
     }
 }
 
-#[derive(Default)]
-pub(super) struct Buffers {
-    indices: Vec<u16>,
-    colors: Vec<[f32; 4]>,
-    dark: Vec<[f32; 4]>,
+// The game's 2D pipeline expects counter-clockwise front faces.
+pub(super) fn indices(draw: &RenderCommand) -> impl Iterator<Item = u16> + '_ {
+    draw.indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|&[a, b, c]| [a, c, b])
 }
-impl Buffers {
-    fn fill(&mut self, draw: &RenderCommand, pma: bool) {
-        self.indices.clear();
-        // The game's 2D pipeline expects counter-clockwise front faces.
-        for &[a, b, c] in draw.indices.as_chunks::<3>().0 {
-            self.indices.extend([a, c, b]);
-        }
-        self.colors.clear();
-        self.dark.clear();
-        for (&color, &dark) in draw.colors.iter().zip(&draw.dark_colors) {
+
+pub(super) fn tints(
+    draw: &RenderCommand,
+    pma: bool,
+) -> impl Iterator<Item = ([f32; 4], [f32; 4])> + '_ {
+    draw.colors
+        .iter()
+        .zip(&draw.dark_colors)
+        .map(move |(&color, &dark)| {
             let [a, r, g, b] = color.to_be_bytes().map(|v| v as f32 / 255.);
             let [_, dr, dg, db] = dark.to_be_bytes().map(|v| v as f32 / 255.);
             let m = if pma { a } else { 1. };
-            self.colors.push([r * m, g * m, b * m, a]);
-            self.dark
-                .push([dr * m, dg * m, db * m, if pma { 1. } else { 0. }]);
-        }
-    }
+            (
+                [r * m, g * m, b * m, a],
+                [dr * m, dg * m, db * m, if pma { 1. } else { 0. }],
+            )
+        })
 }
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+
+#[derive(Default)]
+pub(super) struct MeshTints {
+    colors: Vec<[f32; 4]>,
+    dark: Vec<[f32; 4]>,
+}
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn write_geometry(
     mut commands: Commands,
     groups: Query<(&ChildOf, &Children), With<SpineMeshes>>,
@@ -290,7 +263,7 @@ pub(super) fn write_geometry(
     data: Res<Assets<SkeletonData>>,
     atlases: Res<Assets<Atlas>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut buffers: Local<Buffers>,
+    mut buffers: Local<MeshTints>,
 ) {
     for (parent, pool) in &groups {
         let Ok((spine, handle, state)) = roots.get(parent.parent()) else {
@@ -313,6 +286,20 @@ pub(super) fn write_geometry(
                 .get(index)
                 .filter(|d| state.has_renderable_geometry && !d.indices.is_empty());
             let draw = draw.and_then(|d| {
+                let count = d.num_vertices();
+                if d.positions.len() != 2 * count
+                    || d.uvs.len() != 2 * count
+                    || d.colors.len() != count
+                    || d.dark_colors.len() != count
+                    || !d.indices.len().is_multiple_of(3)
+                    || d.indices.iter().any(|&i| usize::from(i) >= count)
+                {
+                    error!(
+                        ?entity,
+                        count, "invalid Spine vertex attributes or triangle indices"
+                    );
+                    return None;
+                }
                 let page = d.texture.0 as usize;
                 let Some(atlas) = atlas else {
                     warn_once!("missing Spine atlas for ready skeleton");
@@ -334,23 +321,18 @@ pub(super) fn write_geometry(
                 }
                 continue;
             };
-            buffers.fill(draw, pma);
-            let vertices = draw.positions.as_chunks::<2>().0;
-            let uvs = draw.uvs.as_chunks::<2>().0;
             if let Some(direct) = direct.as_mut() {
-                if !direct.write(
-                    entity,
-                    vertices,
-                    &buffers.indices,
-                    uvs,
-                    &buffers.colors,
-                    &buffers.dark,
-                ) {
-                    *visibility = Visibility::Hidden;
-                    continue;
-                }
+                direct.write(draw, pma);
             } else if let Some(asset) = meshes.get_mut(&mesh.handle).as_deref_mut() {
-                write_mesh_indices(asset, &buffers.indices);
+                let vertices = draw.positions.as_chunks::<2>().0;
+                let uvs = draw.uvs.as_chunks::<2>().0;
+                buffers.colors.clear();
+                buffers.dark.clear();
+                for (color, dark) in tints(draw, pma) {
+                    buffers.colors.push(color);
+                    buffers.dark.push(dark);
+                }
+                write_mesh_indices(asset, draw);
                 write_float32x2_attribute(
                     asset,
                     MeshVertexAttribute::new("Vertex_Position", 0, VertexFormat::Float32x2),

@@ -13,10 +13,17 @@ edits in `SpineSet::OnEvent`, after animation advances. `SpineSystem::UpdateMesh
 then grows the mesh pool as needed. Bevy can extract the geometry that frame,
 though the first draw may still wait for asynchronous shader compilation.
 
-Simple hidden or paused tracks keep their clocks and events without rebuilding
-the pose each frame. Add `SpineAlwaysPose` if another system reads the bones
-while the skeleton is offscreen. To use the packed GPU buffers, set
-`SpineSettings::direct_2d_rendering` at spawn.
+Both integrations reuse hidden and frozen poses by default. Hidden tracks still
+advance and send events. Set `SpinePoseCache::Disabled` if gameplay reads hidden
+bones. In the game integration, `SpineAlwaysPose` also forces a fresh pose.
+`SpinePoseCache::Offscreen` additionally checks the previous frame's visibility.
+It needs a local `Aabb` on the root that covers every pose, and matching camera
+layers on the meshes. A returning rig may show its cached pose for one frame.
+
+Set `SpineSettings::direct_2d_rendering` to stream visible geometry through
+Bevy's `Material2d` pass. The mesh helpers share one layout mesh. Their `Aabb`
+components describe the posed geometry, but the shared mesh has no pickable
+triangles.
 
 ## Upstream plugin
 

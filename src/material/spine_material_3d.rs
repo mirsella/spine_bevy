@@ -15,7 +15,7 @@ use crate::material::shared::{SpineBlendMode, SpineColors, SpineMaterialKey};
 /// 3D material for one render command of a
 /// [`SpineRender3d`](crate::SpineRender3d) skeleton. Same fields and bindings
 /// as [`SpineMaterial`](crate::SpineMaterial).
-#[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
+#[derive(Asset, AsBindGroup, TypePath, Clone, Debug, PartialEq)]
 #[bind_group_data(SpineMaterialKey)]
 pub struct SpineMaterial3d {
     #[uniform(0)]

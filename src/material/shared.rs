@@ -10,7 +10,7 @@ use spine_runtime::data::BlendMode;
 
 /// A render command's light and dark (tint-black) colors. Must match
 /// `SpineColors` in both WGSL shaders, at binding 0 of the material group.
-#[derive(ShaderType, Clone, Copy, Debug, Default)]
+#[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
 pub struct SpineColors {
     /// `RenderCommand::colors`, RGB premultiplied by alpha.
     pub light: Vec4,
