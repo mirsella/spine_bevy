@@ -97,27 +97,50 @@
 //! Spine's examples is the straight-alpha atlas; set
 //! [`SpineSkeletonLoaderSettings::atlas_path`] to the PMA variant.
 
+pub use spine_runtime;
+#[cfg(feature = "game")]
+mod game;
+#[cfg(feature = "game")]
+pub use game::*;
+mod native;
+#[cfg(feature = "game")]
+pub use native::*;
+
+#[cfg(not(feature = "game"))]
 use bevy::asset::AssetApp;
+#[cfg(not(feature = "game"))]
 use bevy::pbr::MaterialPlugin;
+#[cfg(not(feature = "game"))]
 use bevy::prelude::*;
+#[cfg(not(feature = "game"))]
 use bevy::sprite_render::Material2dPlugin;
 
+#[cfg(not(feature = "game"))]
 pub mod asset;
+#[cfg(not(feature = "game"))]
 pub mod components;
+#[cfg(not(feature = "game"))]
 pub mod material;
+#[cfg(not(feature = "game"))]
 pub mod mesh;
+#[cfg(not(feature = "game"))]
 pub mod systems;
 
+#[cfg(not(feature = "game"))]
 pub use asset::{
     SpineAtlasAsset, SpineAtlasLoader, SpineAtlasLoaderError, SpineSkeletonAsset,
     SpineSkeletonJsonLoader, SpineSkeletonJsonLoaderError, SpineSkeletonJsonLoaderSettings,
     SpineSkeletonLoader, SpineSkeletonLoaderError, SpineSkeletonLoaderSettings,
 };
+#[cfg(not(feature = "game"))]
 pub use components::{
     PendingAnimation, SpineRender2d, SpineRender3d, SpineSkeleton, SpineSkeletonState,
 };
+#[cfg(not(feature = "game"))]
 pub use material::{SpineBlendMode, SpineColors, SpineMaterial, SpineMaterial3d, SpineMaterialKey};
+#[cfg(not(feature = "game"))]
 pub use mesh::{build_spine_meshes, build_spine_meshes_3d};
+#[cfg(not(feature = "game"))]
 pub use systems::{
     SpineInitialized, SpineKeyframeEvent, SpineSet, SpineStateEvent, drain_spine_events,
     ensure_spine_render_marker, initialize_spine_skeletons, tick_spine_skeletons,
@@ -125,9 +148,11 @@ pub use systems::{
 
 /// Registers Spine assets, loaders, materials, messages and systems. Add
 /// once, then spawn [`SpineSkeleton`] components.
+#[cfg(not(feature = "game"))]
 #[derive(Default)]
 pub struct SpinePlugin;
 
+#[cfg(not(feature = "game"))]
 impl Plugin for SpinePlugin {
     fn build(&self, app: &mut App) {
         material::spine_material::register_spine_shader(app);

@@ -3,12 +3,13 @@
 
 use bevy::prelude::*;
 
-use spine_runtime::animation::{AnimationState, Event};
-use spine_runtime::render::SkeletonRenderer;
-use spine_runtime::skeleton::{Physics, Skeleton, SkinNotFound};
+use spine_runtime::{
+    animation::AnimationState,
+    skeleton::{Physics, Skeleton, SkinNotFound},
+};
 
 use crate::asset::SpineSkeletonAsset;
-use crate::material::{SpineMaterial, SpineMaterial3d};
+pub use crate::native::SpineSkeletonState;
 
 /// Render-mode marker: draw through the 2D `Material2d` pipeline. The
 /// default; [`crate::systems::ensure_spine_render_marker`] inserts it on any
@@ -27,7 +28,7 @@ pub struct SpineRender3d;
 
 /// One Spine skeleton instance. Holds the asset handle and, once the asset
 /// has loaded, its runtime state ([`Skeleton`], [`AnimationState`],
-/// [`SkeletonRenderer`]).
+/// [`spine_runtime::render::SkeletonRenderer`]).
 #[derive(Component)]
 #[require(Transform, Visibility)]
 pub struct SpineSkeleton {
@@ -51,28 +52,6 @@ pub struct SpineSkeleton {
     /// Skin to activate once the asset loads, before the first tick. Taken
     /// at init; after that, use [`SpineSkeleton::set_skin`].
     pub pending_skin: Option<String>,
-}
-
-/// Per-instance runtime state of a loaded [`SpineSkeleton`].
-pub struct SpineSkeletonState {
-    pub skeleton: Skeleton,
-    /// Use directly for queueing and mixing beyond [`SpineSkeleton::play`].
-    pub animation_state: AnimationState,
-    /// Holds the commands from the last tick; read with `renderer.commands()`.
-    pub renderer: SkeletonRenderer,
-    /// Keyframe events from the last tick. Drained by
-    /// [`crate::systems::drain_spine_events`].
-    pub events: Vec<Event>,
-    /// One mesh per render-command index, grown to the largest command
-    /// count seen. Index-parallel with `children` and the material vec in use.
-    pub meshes: Vec<Handle<Mesh>>,
-    /// Materials for [`SpineRender2d`] skeletons; empty otherwise.
-    pub materials: Vec<Handle<SpineMaterial>>,
-    /// Materials for [`SpineRender3d`] skeletons; empty otherwise.
-    pub materials_3d: Vec<Handle<SpineMaterial3d>>,
-    /// Child mesh entities. Ones past the current command count are hidden,
-    /// not despawned, so they can be reused.
-    pub children: Vec<Entity>,
 }
 
 /// Animation request held until the skeleton's asset loads.

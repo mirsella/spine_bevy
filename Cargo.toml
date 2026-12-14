@@ -14,10 +14,17 @@ categories = ["game-development", "graphics"]
 # docs/ only holds the README's preview GIF, which crates.io loads from GitHub.
 exclude = [".github/", ".claude/", "docs/", "CLAUDE.md", "PERF_EVAL.md", "RELEASING.md", "release.toml"]
 
+[features]
+default = ["bevy/default"]
+game = ["dep:bytemuck", "dep:bevy_sprite_render"]
+webgl2 = ["bevy/webgl2"]
+webgpu = ["bevy/webgpu"]
+
 [dependencies]
-bevy = "0.19"
-# The sibling checkout for development; the version for the published crate.
-spine_runtime = { path = "../spine_runtime", version = "0.2.1" }
+bevy = { version = "0.19", default-features = false, features = ["bevy_log", "bevy_render", "bevy_asset", "bevy_sprite", "bevy_sprite_render"] }
+bevy_sprite_render = { version = "0.19", optional = true }
+bytemuck = { version = "1.24", features = ["derive"], optional = true }
+spine_runtime = { git = "https://github.com/mirsella/spine_runtime", rev = "100290f7b40300485ecee730d1d8954693cc3766" }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 
