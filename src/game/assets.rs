@@ -25,6 +25,7 @@ pub struct Atlas {
     pub atlas: Arc<spine_runtime::Atlas>,
     pub(crate) images: Vec<Option<Handle<Image>>>,
 }
+
 impl From<Arc<spine_runtime::Atlas>> for Atlas {
     fn from(atlas: Arc<spine_runtime::Atlas>) -> Self {
         Self {
@@ -33,6 +34,7 @@ impl From<Arc<spine_runtime::Atlas>> for Atlas {
         }
     }
 }
+
 impl Atlas {
     pub fn parse(bytes: &[u8], dir: &Path) -> Result<Self, SpineLoaderError> {
         let text = std::str::from_utf8(bytes).map_err(std::io::Error::other)?;
@@ -98,9 +100,7 @@ impl AssetLoader for SkeletonJsonLoader {
     ) -> Result<Self::Asset, Self::Error> {
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).await?;
-        Ok(SkeletonJson {
-            json: bytes.to_vec(),
-        })
+        Ok(SkeletonJson { json: bytes })
     }
 
     fn extensions(&self) -> &[&str] {
@@ -132,9 +132,7 @@ impl AssetLoader for SkeletonBinaryLoader {
     ) -> Result<Self::Asset, Self::Error> {
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).await?;
-        Ok(SkeletonBinary {
-            binary: bytes.to_vec(),
-        })
+        Ok(SkeletonBinary { binary: bytes })
     }
 
     fn extensions(&self) -> &[&str] {

@@ -79,11 +79,6 @@ pub(crate) struct SpineTextureConfig {
     v_wrap: TextureWrap,
 }
 
-#[derive(Resource, Default)]
-pub(crate) struct SpineTextures {
-    data: SpineTexturesData,
-}
-
 /// A terminal asset load failure selected by the application's retry policy.
 ///
 /// Ordinary [`bevy::asset::AssetLoadFailedEvent`] messages are intentionally not terminal: the application may
@@ -95,22 +90,20 @@ pub struct SpineAssetLoadFailedEvent {
     pub error: AssetLoadError,
 }
 
-#[derive(Default)]
-pub(crate) struct SpineTexturesData {
+#[derive(Resource, Default)]
+pub(crate) struct SpineTextures {
     pages: HashMap<SpinePageKey, SpinePageState>,
-    pages_by_atlas: HashMap<AssetId<Atlas>, HashSet<SpinePageKey>>,
     pages_by_image: HashMap<AssetId<Image>, HashSet<SpinePageKey>>,
     atlases: HashMap<AssetId<Atlas>, SpineAtlasState>,
-    image_states: HashMap<AssetId<Image>, SpineImageState>,
+    pma_prepared: HashMap<AssetId<Image>, ImageContentIdentity>,
     // Path-keyed so a later SkeletonData/page generation observes an earlier terminal event.
     terminal_failures: HashSet<AssetPath<'static>>,
     revision: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct SpinePageKey {
     atlas: AssetId<Atlas>,
-    logical_path: String,
     index: usize,
 }
 
@@ -130,15 +123,8 @@ struct SpinePageState {
     terminal_failure: bool,
 }
 
-#[derive(Debug, Default)]
-struct SpineImageState {
-    /// The image content generation that received PMA correction.
-    ///
-    /// `AssetEvent::Modified` can describe a sampler-only mutation after preparation. The data
-    /// identity lets that event be ignored without hashing the image or applying PMA twice.
-    pma_prepared: Option<ImageContentIdentity>,
-}
-
+// A Modified event may only change the sampler. Track image content identity
+// to avoid applying PMA twice without hashing the entire texture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ImageContentIdentity {
     data_pointer: usize,
@@ -166,10 +152,6 @@ impl SpineAtlasState {
 }
 
 impl SpineTextures {
-    pub(crate) fn init() -> Self {
-        Self::default()
-    }
-
     pub(crate) fn update(
         &mut self,
         asset_server: &AssetServer,
@@ -180,14 +162,13 @@ impl SpineTextures {
         removed_atlases: &HashSet<AssetId<Atlas>>,
     ) -> u64 {
         let mut created_images = HashSet::new();
-        let data = &mut self.data;
 
         for atlas_id in removed_atlases {
-            unregister_atlas(data, *atlas_id);
+            unregister_atlas(self, *atlas_id);
         }
         for atlas_id in changed_atlases {
             sync_atlas(
-                data,
+                self,
                 *atlas_id,
                 atlases,
                 asset_server,
@@ -195,44 +176,41 @@ impl SpineTextures {
                 &mut created_images,
             );
         }
-        prune_terminal_failures(data, asset_server);
+        prune_terminal_failures(self, asset_server);
 
         for image_id in created_images {
-            prepare_image(data, image_id, images, false);
+            prepare_image(self, image_id, images, false);
         }
-        data.revision
+        self.revision
     }
 
     pub(crate) fn atlas_status(&self, atlas: &Handle<Atlas>) -> Option<SpineAtlasStatus> {
-        self.data
-            .atlases
-            .get(&atlas.id())
-            .map(SpineAtlasState::status)
+        self.atlases.get(&atlas.id()).map(SpineAtlasState::status)
+    }
+
+    fn pages_for_path(&self, path: &AssetPath<'_>) -> Vec<SpinePageKey> {
+        self.pages
+            .iter()
+            .filter_map(|(page_id, page)| (page.path.as_ref() == Some(path)).then_some(*page_id))
+            .collect()
     }
 
     /// Retains a terminal failure even when no page currently uses the path.
     pub(crate) fn record_terminal_failure(&mut self, path: &AssetPath<'_>) {
         let path = path.clone_owned();
-        let data = &mut self.data;
-        data.terminal_failures.insert(path.clone());
-        let page_ids: Vec<_> = data
-            .pages
-            .iter()
-            .filter_map(|(page_id, page)| {
-                (page.path.as_ref() == Some(&path)).then_some(page_id.clone())
-            })
-            .collect();
+        self.terminal_failures.insert(path.clone());
+        let page_ids = self.pages_for_path(&path);
         for page_id in &page_ids {
-            mark_page_terminal_failure(data, page_id);
+            mark_page_terminal_failure(self, page_id);
         }
     }
 
     pub(crate) fn has_terminal_failure(&self, path: &AssetPath<'_>) -> bool {
-        self.data.terminal_failures.contains(path)
+        self.terminal_failures.contains(path)
     }
 
     pub(crate) fn atlas_uses_path(&self, atlas: &Handle<Atlas>, path: &AssetPath<'_>) -> bool {
-        self.data.pages.iter().any(|(page_id, page)| {
+        self.pages.iter().any(|(page_id, page)| {
             page_id.atlas == atlas.id()
                 && page
                     .path
@@ -242,24 +220,15 @@ impl SpineTextures {
     }
 
     /// Clears a retained failure after a successful asset generation.
-    pub(crate) fn clear_terminal_failure(&mut self, path: &AssetPath<'_>) {
-        let path = path.clone_owned();
-        let data = &mut self.data;
-        if !data.terminal_failures.remove(&path) {
+    pub(crate) fn clear_terminal_failure(&mut self, path: &AssetPath<'static>) {
+        if !self.terminal_failures.remove(path) {
             return;
         }
-        let page_ids: Vec<_> = data
-            .pages
-            .iter()
-            .filter_map(|(page_id, page)| {
-                (page.path.as_ref() == Some(&path)).then_some(page_id.clone())
-            })
-            .collect();
-        for page_id in page_ids {
-            if let Some(page) = data.pages.get_mut(&page_id) {
+        for page_id in self.pages_for_path(path) {
+            if let Some(page) = self.pages.get_mut(&page_id) {
                 page.terminal_failure = false;
             }
-            set_page_status(data, &page_id, SpineTexturePageStatus::Loading);
+            set_page_status(self, &page_id, SpineTexturePageStatus::Loading);
         }
     }
 
@@ -267,140 +236,85 @@ impl SpineTextures {
         &mut self,
         asset_server: &AssetServer,
     ) -> Vec<AssetPath<'static>> {
-        let paths: Vec<_> = {
-            let data = &self.data;
-            data.terminal_failures
-                .iter()
-                .filter(|path| {
-                    asset_server
-                        .get_path_ids((*path).clone())
-                        .into_iter()
-                        .any(|id| asset_server.is_loaded_with_dependencies(id))
-                })
-                .cloned()
-                .collect()
-        };
+        let paths: Vec<_> = self
+            .terminal_failures
+            .iter()
+            .filter(|path| {
+                asset_server
+                    .get_path_ids((*path).clone())
+                    .into_iter()
+                    .any(|id| asset_server.is_loaded_with_dependencies(id))
+            })
+            .cloned()
+            .collect();
         for path in &paths {
             self.clear_terminal_failure(path);
         }
         paths
     }
-
-    #[cfg(test)]
-    fn set_page_status(
-        &mut self,
-        atlas: AssetId<Atlas>,
-        page_id: SpinePageKey,
-        status: SpineTexturePageStatus,
-    ) -> bool {
-        if page_id.atlas != atlas {
-            return false;
-        }
-        set_page_status(&mut self.data, &page_id, status)
-    }
 }
 
-#[derive(Debug)]
-struct SpineAtlasPage {
-    key: SpinePageKey,
-    index: usize,
-    config: SpineTextureConfig,
-}
-fn atlas_pages(atlas_id: AssetId<Atlas>, atlas: &Atlas) -> Vec<SpineAtlasPage> {
-    atlas
-        .atlas
-        .pages
-        .iter()
-        .enumerate()
-        .map(|(index, page)| SpineAtlasPage {
-            key: SpinePageKey {
-                atlas: atlas_id,
-                logical_path: page.name.clone(),
-                index,
-            },
-            index,
-            config: SpineTextureConfig {
-                premultiplied_alpha: page.pma,
-                min_filter: page.min_filter,
-                mag_filter: page.mag_filter,
-                u_wrap: page.u_wrap,
-                v_wrap: page.v_wrap,
-            },
-        })
-        .collect()
-}
 fn sync_atlas(
-    data: &mut SpineTexturesData,
+    data: &mut SpineTextures,
     atlas_id: AssetId<Atlas>,
     atlases: &mut Assets<Atlas>,
     asset_server: &AssetServer,
     path_resolver: &SpineTexturePathResolver,
     created_images: &mut HashSet<AssetId<Image>>,
 ) {
-    let Some(atlas) = atlases.get(atlas_id) else {
+    let Some(atlas) = atlases.get_mut_untracked(atlas_id) else {
         unregister_atlas(data, atlas_id);
         return;
     };
-    let pages = atlas_pages(atlas_id, atlas);
-    let page_keys = pages
-        .iter()
-        .map(|page| page.key.clone())
-        .collect::<HashSet<_>>();
-    let previous_pages = data
-        .pages_by_atlas
-        .insert(atlas_id, page_keys.clone())
-        .unwrap_or_default();
-    for page in previous_pages.difference(&page_keys) {
-        unregister_page(data, page);
+    // Page IDs in render commands are indices into this exact atlas. Only a
+    // shrinking atlas can retire an index; replacing a page rebinds its image.
+    let previous_count = data
+        .atlases
+        .get(&atlas_id)
+        .map_or(0, |state| state.live_pages);
+    for index in atlas.atlas.pages.len()..previous_count {
+        unregister_page(
+            data,
+            &SpinePageKey {
+                atlas: atlas_id,
+                index,
+            },
+        );
     }
-    if page_keys.is_empty() {
-        data.pages_by_atlas.remove(&atlas_id);
-    }
-
-    for page in pages {
-        register_page(data, page.key.clone(), page.config);
-        let logical_path = page.key.logical_path.as_str();
-        let resolved_path = path_resolver.resolve(logical_path, page.config.premultiplied_alpha);
-        if page.config.premultiplied_alpha
-            && Path::new(&resolved_path)
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("ktx2"))
-        {
-            error!(path = %resolved_path, "PMA Spine atlas page resolved to compressed data");
-            set_page_status(data, &page.key, SpineTexturePageStatus::Failed);
-            continue;
-        }
-
-        let resolved_path = AssetPath::parse(&resolved_path).into_owned();
-        if !set_page_path(data, &page.key, resolved_path.clone()) {
-            error!(
-                atlas = ?atlas_id,
-                index = page.index,
-                "Spine page state disappeared before its path was stored"
-            );
-            continue;
-        }
-        let handle: Handle<Image> = asset_server.load(resolved_path);
-        if !set_page_image(data, &page.key, handle.id(), page.config) {
-            error!(
-                atlas = ?atlas_id,
-                index = page.index,
-                "Spine page state disappeared before its image handle was stored"
-            );
-            continue;
-        }
-        let Some(atlas) = atlases.get_mut_untracked(atlas_id) else {
-            error!(atlas = ?atlas_id, "Spine atlas disappeared while storing a page handle");
-            set_page_status(data, &page.key, SpineTexturePageStatus::Failed);
-            continue;
+    for (index, page) in atlas.atlas.pages.iter().enumerate() {
+        let key = SpinePageKey {
+            atlas: atlas_id,
+            index,
         };
-        atlas.images[page.index] = Some(handle.clone());
+        let config = SpineTextureConfig {
+            premultiplied_alpha: page.pma,
+            min_filter: page.min_filter,
+            mag_filter: page.mag_filter,
+            u_wrap: page.u_wrap,
+            v_wrap: page.v_wrap,
+        };
+        register_page(data, key, config);
+        let resolved = path_resolver.resolve(&page.name, page.pma);
+        if page.pma
+            && Path::new(&resolved)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("ktx2"))
+        {
+            error!(path = %resolved, "PMA Spine atlas page resolved to compressed data");
+            mark_page_terminal_failure(data, &key);
+            continue;
+        }
+        let path = AssetPath::parse(&resolved).into_owned();
+        set_page_path(data, &key, path.clone());
+        let handle: Handle<Image> = asset_server.load(path);
+        set_page_image(data, &key, handle.id());
         created_images.insert(handle.id());
+        atlas.images[index] = Some(handle);
     }
 }
 
-fn register_page(data: &mut SpineTexturesData, page_id: SpinePageKey, config: SpineTextureConfig) {
-    let (new_page, config_changed, terminal_failure) = match data.pages.entry(page_id.clone()) {
+fn register_page(data: &mut SpineTextures, page_id: SpinePageKey, config: SpineTextureConfig) {
+    let (new_page, config_changed, terminal_failure) = match data.pages.entry(page_id) {
         Entry::Vacant(entry) => {
             entry.insert(SpinePageState {
                 image: None,
@@ -419,10 +333,6 @@ fn register_page(data: &mut SpineTexturesData, page_id: SpinePageKey, config: Sp
         }
     };
     if new_page {
-        data.pages_by_atlas
-            .entry(page_id.atlas)
-            .or_default()
-            .insert(page_id.clone());
         let atlas = data.atlases.entry(page_id.atlas).or_default();
         atlas.live_pages += 1;
         atlas.pending_pages += 1;
@@ -433,13 +343,14 @@ fn register_page(data: &mut SpineTexturesData, page_id: SpinePageKey, config: Sp
 }
 
 fn set_page_status(
-    data: &mut SpineTexturesData,
+    data: &mut SpineTextures,
     page_id: &SpinePageKey,
     status: SpineTexturePageStatus,
 ) -> bool {
-    let Some(previous) = data.pages.get(page_id).map(|page| page.status) else {
+    let Some(page) = data.pages.get_mut(page_id) else {
         return false;
     };
+    let previous = page.status;
     if previous == status {
         return true;
     }
@@ -457,31 +368,30 @@ fn set_page_status(
         SpineTexturePageStatus::Failed => atlas.failed_pages += 1,
         SpineTexturePageStatus::Loaded => {}
     }
-    let Some(page) = data.pages.get_mut(page_id) else {
-        return false;
-    };
     page.status = status;
     data.revision = data.revision.wrapping_add(1);
     true
 }
 
-fn unregister_atlas(data: &mut SpineTexturesData, atlas_id: AssetId<Atlas>) {
-    let page_ids = data.pages_by_atlas.remove(&atlas_id).unwrap_or_default();
-    for page_id in page_ids {
-        unregister_page(data, &page_id);
+fn unregister_atlas(data: &mut SpineTextures, atlas_id: AssetId<Atlas>) {
+    let Some(atlas) = data.atlases.get(&atlas_id) else {
+        return;
+    };
+    for index in 0..atlas.live_pages {
+        unregister_page(
+            data,
+            &SpinePageKey {
+                atlas: atlas_id,
+                index,
+            },
+        );
     }
 }
 
-fn unregister_page(data: &mut SpineTexturesData, page_id: &SpinePageKey) {
+fn unregister_page(data: &mut SpineTextures, page_id: &SpinePageKey) {
     let Some(page) = data.pages.remove(page_id) else {
         return;
     };
-    if let Some(pages) = data.pages_by_atlas.get_mut(&page_id.atlas) {
-        pages.remove(page_id);
-        if pages.is_empty() {
-            data.pages_by_atlas.remove(&page_id.atlas);
-        }
-    }
     if let Some(atlas) = data.atlases.get_mut(&page_id.atlas) {
         match page.status {
             SpineTexturePageStatus::Loading => atlas.pending_pages -= 1,
@@ -499,56 +409,44 @@ fn unregister_page(data: &mut SpineTexturesData, page_id: &SpinePageKey) {
     data.revision = data.revision.wrapping_add(1);
 }
 
-fn set_page_image(
-    data: &mut SpineTexturesData,
-    page_id: &SpinePageKey,
-    image: AssetId<Image>,
-    config: SpineTextureConfig,
-) -> bool {
-    let Some((previous_image, previous_config, terminal_failure)) = data
+fn set_page_image(data: &mut SpineTextures, key: &SpinePageKey, image: AssetId<Image>) {
+    let page = data
         .pages
-        .get(page_id)
-        .map(|page| (page.image, page.config, page.terminal_failure))
-    else {
-        return false;
-    };
-    if previous_image != Some(image) {
-        if let Some(previous_image) = previous_image {
-            remove_image_page(data, previous_image, page_id);
-        }
-        data.pages_by_image
-            .entry(image)
-            .or_default()
-            .insert(page_id.clone());
+        .get_mut(key)
+        .expect("register the atlas page before binding its image");
+    let previous = page.image.replace(image);
+    if previous == Some(image) {
+        return;
     }
-    let Some(page) = data.pages.get_mut(page_id) else {
-        return false;
-    };
-    page.image = Some(image);
-    page.config = config;
-    if (previous_image != Some(image) || previous_config != config) && !terminal_failure {
-        set_page_status(data, page_id, SpineTexturePageStatus::Loading);
+    let failed = page.terminal_failure;
+    if let Some(previous) = previous {
+        remove_image_page(data, previous, key);
     }
-    true
+    data.pages_by_image.entry(image).or_default().insert(*key);
+    if !failed {
+        set_page_status(data, key, SpineTexturePageStatus::Loading);
+    }
 }
 
-fn set_page_path(
-    data: &mut SpineTexturesData,
-    page_id: &SpinePageKey,
-    path: AssetPath<'static>,
-) -> bool {
-    let terminal_failure = data.terminal_failures.contains(&path);
-    let Some(page) = data.pages.get_mut(page_id) else {
-        return false;
-    };
+fn set_page_path(data: &mut SpineTextures, key: &SpinePageKey, path: AssetPath<'static>) {
+    let page = data
+        .pages
+        .get_mut(key)
+        .expect("register the atlas page before binding its path");
+    if page.path.as_ref() == Some(&path) {
+        return;
+    }
+    page.terminal_failure = data.terminal_failures.contains(&path);
     page.path = Some(path);
-    if terminal_failure {
-        mark_page_terminal_failure(data, page_id);
-    }
-    true
+    let status = if page.terminal_failure {
+        SpineTexturePageStatus::Failed
+    } else {
+        SpineTexturePageStatus::Loading
+    };
+    set_page_status(data, key, status);
 }
 
-fn pages_for_image(data: &SpineTexturesData, image: AssetId<Image>) -> Vec<SpinePageKey> {
+fn pages_for_image(data: &SpineTextures, image: AssetId<Image>) -> Vec<SpinePageKey> {
     data.pages_by_image
         .get(&image)
         .into_iter()
@@ -557,7 +455,7 @@ fn pages_for_image(data: &SpineTexturesData, image: AssetId<Image>) -> Vec<Spine
         .collect()
 }
 
-fn remove_image_page(data: &mut SpineTexturesData, image: AssetId<Image>, page_id: &SpinePageKey) {
+fn remove_image_page(data: &mut SpineTextures, image: AssetId<Image>, page_id: &SpinePageKey) {
     let Some(pages) = data.pages_by_image.get_mut(&image) else {
         error!(?image, ?page_id, "Spine image index is missing a live page");
         return;
@@ -565,28 +463,25 @@ fn remove_image_page(data: &mut SpineTexturesData, image: AssetId<Image>, page_i
     pages.remove(page_id);
     if pages.is_empty() {
         data.pages_by_image.remove(&image);
-        data.image_states.remove(&image);
+        data.pma_prepared.remove(&image);
     }
 }
 
-fn fail_pages(data: &mut SpineTexturesData, page_ids: &[SpinePageKey], reason: &str) {
+fn fail_pages(data: &mut SpineTextures, page_ids: &[SpinePageKey], reason: &str) {
     error!(%reason, "Spine atlas page preparation failed terminally");
     for page_id in page_ids {
         mark_page_terminal_failure(data, page_id);
     }
 }
 
-fn mark_page_terminal_failure(data: &mut SpineTexturesData, page_id: &SpinePageKey) {
-    if !data.pages.contains_key(page_id) {
-        return;
-    }
+fn mark_page_terminal_failure(data: &mut SpineTextures, page_id: &SpinePageKey) {
     set_page_status(data, page_id, SpineTexturePageStatus::Failed);
     if let Some(page) = data.pages.get_mut(page_id) {
         page.terminal_failure = true;
     }
 }
 
-fn prune_terminal_failures(data: &mut SpineTexturesData, asset_server: &AssetServer) {
+fn prune_terminal_failures(data: &mut SpineTextures, asset_server: &AssetServer) {
     let stale_paths: Vec<_> = data
         .terminal_failures
         .iter()
@@ -639,44 +534,34 @@ pub(crate) fn adjust_spine_textures(
     }
 
     for image_id in new_generations {
-        spine_textures.prepare_image(image_id, &mut images, true);
+        prepare_image(&mut spine_textures, image_id, &mut images, true);
     }
     for image_id in loaded_events {
-        spine_textures.prepare_image(image_id, &mut images, false);
+        prepare_image(&mut spine_textures, image_id, &mut images, false);
     }
 }
 
 impl SpineTextures {
-    fn prepare_image(
-        &mut self,
-        image_id: AssetId<Image>,
-        images: &mut Assets<Image>,
-        new_generation: bool,
-    ) {
-        prepare_image(&mut self.data, image_id, images, new_generation);
-    }
-
     fn remove_image(&mut self, image_id: AssetId<Image>) {
-        let data = &mut self.data;
-        data.image_states.remove(&image_id);
-        for page_id in pages_for_image(data, image_id) {
-            let Some(terminal_failure) = data.pages.get(&page_id).map(|page| page.terminal_failure)
+        self.pma_prepared.remove(&image_id);
+        for page_id in pages_for_image(self, image_id) {
+            let Some(terminal_failure) = self.pages.get(&page_id).map(|page| page.terminal_failure)
             else {
                 continue;
             };
             if !terminal_failure {
-                set_page_status(data, &page_id, SpineTexturePageStatus::Loading);
+                set_page_status(self, &page_id, SpineTexturePageStatus::Loading);
             }
         }
     }
 
     fn has_image(&self, image_id: AssetId<Image>) -> bool {
-        self.data.pages_by_image.contains_key(&image_id)
+        self.pages_by_image.contains_key(&image_id)
     }
 }
 
 fn prepare_image(
-    data: &mut SpineTexturesData,
+    data: &mut SpineTextures,
     image_id: AssetId<Image>,
     images: &mut Assets<Image>,
     new_generation: bool,
@@ -687,17 +572,10 @@ fn prepare_image(
     }
 
     let content_identity = images.get(image_id).map(image_content_identity);
-    let same_prepared_content = new_generation
-        && data
-            .image_states
-            .get(&image_id)
-            .and_then(|state| state.pma_prepared)
-            .is_some_and(|prepared| Some(prepared) == content_identity);
-    if new_generation && !same_prepared_content {
-        data.image_states.entry(image_id).or_default().pma_prepared = None;
-    }
-
-    if new_generation && !same_prepared_content {
+    let pma_already_prepared = content_identity
+        .is_some_and(|identity| data.pma_prepared.get(&image_id) == Some(&identity));
+    if new_generation && !pma_already_prepared {
+        data.pma_prepared.remove(&image_id);
         for page_id in &page_ids {
             let Some(terminal_failure) = data.pages.get(page_id).map(|page| page.terminal_failure)
             else {
@@ -734,7 +612,6 @@ fn prepare_image(
                 );
                 return;
             }
-            config = Some(previous);
         } else {
             config = Some(page.config);
         }
@@ -760,11 +637,6 @@ fn prepare_image(
         return;
     };
     image.sampler = sampler;
-    let pma_already_prepared = data
-        .image_states
-        .get(&image_id)
-        .and_then(|state| state.pma_prepared)
-        .is_some_and(|prepared| Some(prepared) == content_identity);
     if config.premultiplied_alpha
         && !pma_already_prepared
         && let Err(error) = prepare_pma(image)
@@ -785,7 +657,7 @@ fn prepare_image(
             );
             return;
         };
-        data.image_states.entry(image_id).or_default().pma_prepared = Some(content_identity);
+        data.pma_prepared.insert(image_id, content_identity);
     }
 
     for page_id in page_ids {
@@ -825,8 +697,8 @@ fn sampler_for(config: SpineTextureConfig) -> Option<ImageSampler> {
     Some(ImageSampler::Descriptor(ImageSamplerDescriptor {
         min_filter: filter_for(config.min_filter)?,
         mag_filter: filter_for(config.mag_filter)?,
-        address_mode_u: wrap_for(config.u_wrap)?,
-        address_mode_v: wrap_for(config.v_wrap)?,
+        address_mode_u: wrap_for(config.u_wrap),
+        address_mode_v: wrap_for(config.v_wrap),
         ..Default::default()
     }))
 }
@@ -844,11 +716,11 @@ fn filter_for(filter: TextureFilter) -> Option<ImageFilterMode> {
     }
 }
 
-fn wrap_for(wrap: TextureWrap) -> Option<ImageAddressMode> {
+fn wrap_for(wrap: TextureWrap) -> ImageAddressMode {
     match wrap {
-        TextureWrap::MirroredRepeat => Some(ImageAddressMode::MirrorRepeat),
-        TextureWrap::ClampToEdge => Some(ImageAddressMode::ClampToEdge),
-        TextureWrap::Repeat => Some(ImageAddressMode::Repeat),
+        TextureWrap::MirroredRepeat => ImageAddressMode::MirrorRepeat,
+        TextureWrap::ClampToEdge => ImageAddressMode::ClampToEdge,
+        TextureWrap::Repeat => ImageAddressMode::Repeat,
     }
 }
 
@@ -921,11 +793,7 @@ mod tests {
     use super::*;
 
     fn test_page(atlas: AssetId<Atlas>, index: usize) -> SpinePageKey {
-        SpinePageKey {
-            atlas,
-            logical_path: format!("page-{index}.png"),
-            index,
-        }
+        SpinePageKey { atlas, index }
     }
 
     fn test_config() -> SpineTextureConfig {
@@ -986,54 +854,54 @@ mod tests {
 
     #[test]
     fn atlas_status_tracks_all_live_pages() {
-        let mut textures = SpineTextures::init();
+        let mut textures = SpineTextures::default();
         let atlas: Handle<Atlas> =
             bevy::asset::uuid_handle!("f3bb4f7f-a4df-4ed8-9c8e-64f5cce0c0b1");
         let page1 = test_page(atlas.id(), 1);
         let page2 = test_page(atlas.id(), 2);
-        register_page(&mut textures.data, page1.clone(), test_config());
-        register_page(&mut textures.data, page2.clone(), test_config());
+        register_page(&mut textures, page1, test_config());
+        register_page(&mut textures, page2, test_config());
         for (page_id, page_status, expected) in [
             (
-                page1.clone(),
+                page1,
                 SpineTexturePageStatus::Loading,
                 SpineAtlasStatus::Loading,
             ),
             (
-                page2.clone(),
+                page2,
                 SpineTexturePageStatus::Loading,
                 SpineAtlasStatus::Loading,
             ),
             (
-                page1.clone(),
+                page1,
                 SpineTexturePageStatus::Loaded,
                 SpineAtlasStatus::Loading,
             ),
             (
-                page2.clone(),
-                SpineTexturePageStatus::Loaded,
-                SpineAtlasStatus::Loaded,
-            ),
-            (
-                page2.clone(),
-                SpineTexturePageStatus::Loading,
-                SpineAtlasStatus::Loading,
-            ),
-            (
-                page2.clone(),
+                page2,
                 SpineTexturePageStatus::Loaded,
                 SpineAtlasStatus::Loaded,
             ),
             (
-                page2.clone(),
+                page2,
+                SpineTexturePageStatus::Loading,
+                SpineAtlasStatus::Loading,
+            ),
+            (
+                page2,
+                SpineTexturePageStatus::Loaded,
+                SpineAtlasStatus::Loaded,
+            ),
+            (
+                page2,
                 SpineTexturePageStatus::Failed,
                 SpineAtlasStatus::Failed,
             ),
         ] {
-            assert!(textures.set_page_status(atlas.id(), page_id, page_status));
+            assert!(set_page_status(&mut textures, &page_id, page_status));
             assert_eq!(textures.atlas_status(&atlas), Some(expected));
         }
-        unregister_page(&mut textures.data, &page1);
+        unregister_page(&mut textures, &page1);
         assert_eq!(
             textures.atlas_status(&atlas),
             Some(SpineAtlasStatus::Failed)
@@ -1048,22 +916,17 @@ mod tests {
             bevy::asset::uuid_handle!("f3bb4f7f-a4df-4ed8-9c8e-64f5cce0c0b3");
         let mut textures = SpineTextures::default();
         let page = test_page(atlas.id(), 7);
-        register_page(&mut textures.data, page.clone(), test_config());
-        assert!(set_page_image(
-            &mut textures.data,
-            &page,
-            image.id(),
-            test_config()
-        ));
+        register_page(&mut textures, page, test_config());
+        set_page_image(&mut textures, &page, image.id());
         let mut images = Assets::default();
-        textures.prepare_image(image.id(), &mut images, false);
+        prepare_image(&mut textures, image.id(), &mut images, false);
         assert_eq!(
             textures.atlas_status(&atlas),
             Some(SpineAtlasStatus::Loading)
         );
 
         images.insert(image.id(), Image::default()).unwrap();
-        textures.prepare_image(image.id(), &mut images, false);
+        prepare_image(&mut textures, image.id(), &mut images, false);
         assert_eq!(
             textures.atlas_status(&atlas),
             Some(SpineAtlasStatus::Loaded)
@@ -1080,13 +943,13 @@ mod tests {
         textures.record_terminal_failure(&path);
         for index in [1, 2] {
             let page = test_page(atlas.id(), index);
-            register_page(&mut textures.data, page.clone(), test_config());
-            assert!(set_page_path(&mut textures.data, &page, path.clone_owned()));
+            register_page(&mut textures, page, test_config());
+            set_page_path(&mut textures, &page, path.clone_owned());
             assert_eq!(
                 textures.atlas_status(&atlas),
                 Some(SpineAtlasStatus::Failed)
             );
-            unregister_page(&mut textures.data, &page);
+            unregister_page(&mut textures, &page);
         }
 
         textures.clear_terminal_failure(&path);
@@ -1109,24 +972,14 @@ mod tests {
             let mut textures = SpineTextures::default();
             let page1 = test_page(atlas.id(), 1);
             let page2 = test_page(atlas.id(), 2);
-            register_page(&mut textures.data, page1.clone(), test_config());
-            register_page(&mut textures.data, page2.clone(), conflicting_config);
-            assert!(set_page_image(
-                &mut textures.data,
-                &page1,
-                image.id(),
-                test_config()
-            ));
-            assert!(set_page_image(
-                &mut textures.data,
-                &page2,
-                image.id(),
-                conflicting_config
-            ));
+            register_page(&mut textures, page1, test_config());
+            register_page(&mut textures, page2, conflicting_config);
+            set_page_image(&mut textures, &page1, image.id());
+            set_page_image(&mut textures, &page2, image.id());
 
             let mut images = Assets::default();
             images.insert(image.id(), Image::default()).unwrap();
-            textures.prepare_image(image.id(), &mut images, false);
+            prepare_image(&mut textures, image.id(), &mut images, false);
 
             assert_eq!(
                 textures.atlas_status(&atlas),
@@ -1144,13 +997,8 @@ mod tests {
         let mut textures = SpineTextures::default();
         let page1 = test_page(atlas.id(), 1);
         let page2 = test_page(atlas.id(), 2);
-        register_page(&mut textures.data, page1.clone(), pma_config());
-        assert!(set_page_image(
-            &mut textures.data,
-            &page1,
-            image.id(),
-            pma_config()
-        ));
+        register_page(&mut textures, page1, pma_config());
+        set_page_image(&mut textures, &page1, image.id());
 
         let raw = vec![128, 64, 32, 128];
         let mut images = Assets::default();
@@ -1163,31 +1011,26 @@ mod tests {
                 },
             )
             .unwrap();
-        textures.prepare_image(image.id(), &mut images, false);
+        prepare_image(&mut textures, image.id(), &mut images, false);
         let prepared = images.get(image.id()).unwrap().data.clone();
 
         // Simulate an external sampler-only mutation emitting Modified without replacing pixels.
-        textures.prepare_image(image.id(), &mut images, true);
+        prepare_image(&mut textures, image.id(), &mut images, true);
         assert_eq!(images.get(image.id()).unwrap().data, prepared);
 
-        register_page(&mut textures.data, page2.clone(), pma_config());
-        assert!(set_page_image(
-            &mut textures.data,
-            &page2,
-            image.id(),
-            pma_config()
-        ));
-        textures.prepare_image(image.id(), &mut images, false);
+        register_page(&mut textures, page2, pma_config());
+        set_page_image(&mut textures, &page2, image.id());
+        prepare_image(&mut textures, image.id(), &mut images, false);
         assert_eq!(images.get(image.id()).unwrap().data, prepared);
 
         images.get_mut_untracked(image.id()).unwrap().data = Some(raw);
-        textures.prepare_image(image.id(), &mut images, true);
+        prepare_image(&mut textures, image.id(), &mut images, true);
         assert_eq!(images.get(image.id()).unwrap().data, prepared);
 
-        unregister_page(&mut textures.data, &page1);
-        assert!(textures.data.image_states.contains_key(&image.id()));
-        unregister_page(&mut textures.data, &page2);
-        assert!(!textures.data.image_states.contains_key(&image.id()));
-        assert!(!textures.data.pages_by_image.contains_key(&image.id()));
+        unregister_page(&mut textures, &page1);
+        assert!(textures.pma_prepared.contains_key(&image.id()));
+        unregister_page(&mut textures, &page2);
+        assert!(!textures.pma_prepared.contains_key(&image.id()));
+        assert!(!textures.pages_by_image.contains_key(&image.id()));
     }
 }

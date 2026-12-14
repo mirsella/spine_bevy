@@ -21,8 +21,7 @@ fn hidden_track_advances_events_then_reposes_and_paused_edits_invalidate_geometr
             )
             .unwrap(),
     );
-    let mut controller =
-        SkeletonController::new(data.clone(), Arc::new(AnimationStateData::new(data)));
+    let mut controller = SpineSkeletonState::new(Arc::new(AnimationStateData::new(data)));
     controller.animation_state.play(0, "move", true).unwrap();
     let mut app = App::new();
     let mut time = Time::<()>::default();

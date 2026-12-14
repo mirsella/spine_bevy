@@ -48,9 +48,8 @@ pub fn initialize_spine_skeletons(
             continue;
         };
 
-        let data = Arc::clone(&asset.data);
-        let state_data = Arc::new(AnimationStateData::new(Arc::clone(&data)));
-        let mut state = SpineSkeletonState::new(data, state_data);
+        let state_data = Arc::new(AnimationStateData::new(Arc::clone(&asset.data)));
+        let mut state = SpineSkeletonState::new(state_data);
 
         if let Some(pending) = sk.pending_animation.take()
             && let Err(err) = state.animation_state.set_animation_by_name(

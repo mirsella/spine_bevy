@@ -26,7 +26,6 @@ use spine_runtime::AnimationStateData;
 /// ));
 /// # }
 /// ```
-
 #[derive(Component, Default, Debug, Clone, Reflect)]
 #[reflect(Component, Default, Debug, Clone)]
 pub struct Crossfades {
@@ -35,9 +34,7 @@ pub struct Crossfades {
 
 impl Crossfades {
     pub fn new() -> Self {
-        Self {
-            mix_durations: HashMap::new(),
-        }
+        Self::default()
     }
 
     pub fn add(&mut self, from: &str, to: &str, mix_duration: f32) {
@@ -46,7 +43,7 @@ impl Crossfades {
     }
 
     pub(crate) fn apply(&self, animation_state_data: &mut AnimationStateData) {
-        for ((from, to), mix_duration) in self.mix_durations.iter() {
+        for ((from, to), mix_duration) in &self.mix_durations {
             if let Err(error) = animation_state_data.set_mix_by_name(from, to, *mix_duration) {
                 bevy::log::error!(%error, "invalid Spine crossfade");
             }

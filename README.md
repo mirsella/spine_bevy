@@ -1,5 +1,25 @@
 # spine_bevy
 
+## Mighty Minions fork
+
+The default features keep the upstream Bevy 0.19 API described below. Mighty Minions
+uses `default-features = false, features = ["game"]` with its Bevy fork. The `game`
+feature selects an alternative 2D integration that needs Bevy's `SrgbTransparent2d`
+phase. Its asset and rendering code builds on [bevy_spine](LICENSE-bevy_spine).
+
+Spawn a `SkeletonDataHandle` in `SpineSet::Prepare`. Once the skeleton and atlas
+pages are ready, configure the `Spine` component in `SpineSet::OnReady`. Make pose
+edits in `SpineSet::OnEvent`, after animation advances. `SpineSystem::UpdateMeshes`
+then grows the mesh pool as needed. Bevy can extract the geometry that frame,
+though the first draw may still wait for asynchronous shader compilation.
+
+Simple hidden or paused tracks keep their clocks and events without rebuilding
+the pose each frame. Add `SpineAlwaysPose` if another system reads the bones
+while the skeleton is offscreen. To use the packed GPU buffers, set
+`SpineSettings::direct_2d_rendering` at spawn.
+
+## Upstream plugin
+
 [![CI](https://github.com/dead-money/spine_bevy/actions/workflows/ci.yml/badge.svg)](https://github.com/dead-money/spine_bevy/actions/workflows/ci.yml)
 [![crates.io](https://img.shields.io/crates/v/spine_bevy.svg)](https://crates.io/crates/spine_bevy)
 [![docs.rs](https://docs.rs/spine_bevy/badge.svg)](https://docs.rs/spine_bevy)

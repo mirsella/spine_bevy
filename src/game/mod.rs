@@ -13,7 +13,7 @@ use self::{
     materials::{DARK_COLOR_ATTRIBUTE, SHADER_HANDLE, SpineMaterialPlugin},
     textures::{SpineAtlasStatus, SpineTextures},
 };
-pub use crate::SpineSkeletonState as SkeletonController;
+use crate::SpineSkeletonState;
 use bevy::{
     asset::{AssetPath, RenderAssetUsages, load_internal_binary_asset},
     camera::{primitives::Aabb, visibility::RenderLayers},
@@ -45,7 +45,7 @@ pub enum SpineSystem {
     Load,
     /// Initializes loaded [`SkeletonDataHandle`] entities and their render helpers.
     Initialize,
-    /// Advances all animations and processes Spine events (see [`SpineStateEvent`]).
+    /// Advances all animations and processes Spine events (see [`crate::SpineStateEvent`]).
     UpdateAnimation,
     /// Updates all Spine meshes.
     UpdateMeshes,
@@ -59,14 +59,14 @@ pub enum SpineSet {
     /// Occurs after initialization commands are flushed but before Spine update systems.
     ///
     /// Readers of [`SpineReadyEvent`] in this set are guaranteed to observe the applied [`Spine`]
-    /// component and helper entities, and can configure a newly initialized skeleton before its
+    /// component and optional bones, and can configure a newly initialized skeleton before its
     /// first update.
     OnReady,
-    /// A helper Set occuring after [`SpineSystem::UpdateAnimation`] but before
+    /// Runs after [`SpineSystem::UpdateAnimation`] but before
     /// [`SpineSystem::UpdateMeshes`], so that systems can handle events immediately after the
     /// skeleton updates but before it renders.
     OnEvent,
-    /// A helper set occuring simultaneously with [`SpineSystem::UpdateMeshes`], useful for custom
+    /// Runs alongside [`SpineSystem::UpdateMeshes`], useful for custom
     /// mesh creation when using [`SpineDrawer::None`].
     OnUpdateMesh,
     /// The canonical phase for consumers to insert or replace [`SkeletonDataHandle`].
@@ -119,36 +119,25 @@ impl Default for SpinePlugin {
 impl Plugin for SpinePlugin {
     fn build(&self, app: &mut App) {
         if self.built_in_materials {
-            app.add_plugins((
-                Material2dPlugin::<SpineNormalMaterial>::default(),
-                Material2dPlugin::<SpineAdditiveMaterial>::default(),
-                Material2dPlugin::<SpineMultiplyMaterial>::default(),
-                Material2dPlugin::<SpineScreenMaterial>::default(),
-                Material2dPlugin::<SpineNormalPmaMaterial>::default(),
-                Material2dPlugin::<SpineAdditivePmaMaterial>::default(),
-                Material2dPlugin::<SpineMultiplyPmaMaterial>::default(),
-                Material2dPlugin::<SpineScreenPmaMaterial>::default(),
-            ))
-            .add_plugins((
-                SpineMaterialPlugin::<SpineNormalMaterial>::default(),
-                SpineMaterialPlugin::<SpineAdditiveMaterial>::default(),
-                SpineMaterialPlugin::<SpineMultiplyMaterial>::default(),
-                SpineMaterialPlugin::<SpineScreenMaterial>::default(),
-                SpineMaterialPlugin::<SpineNormalPmaMaterial>::default(),
-                SpineMaterialPlugin::<SpineAdditivePmaMaterial>::default(),
-                SpineMaterialPlugin::<SpineMultiplyPmaMaterial>::default(),
-                SpineMaterialPlugin::<SpineScreenPmaMaterial>::default(),
-            ))
-            .add_plugins((
-                direct_render::SpineDirectMaterial2dPlugin::<SpineNormalMaterial>::default(),
-                direct_render::SpineDirectMaterial2dPlugin::<SpineAdditiveMaterial>::default(),
-                direct_render::SpineDirectMaterial2dPlugin::<SpineMultiplyMaterial>::default(),
-                direct_render::SpineDirectMaterial2dPlugin::<SpineScreenMaterial>::default(),
-                direct_render::SpineDirectMaterial2dPlugin::<SpineNormalPmaMaterial>::default(),
-                direct_render::SpineDirectMaterial2dPlugin::<SpineAdditivePmaMaterial>::default(),
-                direct_render::SpineDirectMaterial2dPlugin::<SpineMultiplyPmaMaterial>::default(),
-                direct_render::SpineDirectMaterial2dPlugin::<SpineScreenPmaMaterial>::default(),
-            ));
+            fn register<M>(app: &mut App)
+            where
+                M: materials::SpineMaterial + Default,
+                M::Data: Eq + std::hash::Hash + Clone,
+            {
+                app.add_plugins((
+                    Material2dPlugin::<M>::default(),
+                    SpineMaterialPlugin::<M>::default(),
+                    SpineDirectMaterial2dPlugin::<M>::default(),
+                ));
+            }
+            register::<SpineNormalMaterial>(app);
+            register::<SpineAdditiveMaterial>(app);
+            register::<SpineMultiplyMaterial>(app);
+            register::<SpineScreenMaterial>(app);
+            register::<SpineNormalPmaMaterial>(app);
+            register::<SpineAdditivePmaMaterial>(app);
+            register::<SpineMultiplyPmaMaterial>(app);
+            register::<SpineScreenPmaMaterial>(app);
         }
 
         app.add_plugins(direct_render::SpineDirectRenderPlugin)
@@ -162,7 +151,7 @@ impl Plugin for SpinePlugin {
             .register_type::<SpineSettings>()
             .register_type::<SpineDrawer>()
             .init_resource::<SpineTexturePathResolver>()
-            .insert_resource(SpineTextures::init())
+            .init_resource::<SpineTextures>()
             .add_message::<SpineAssetLoadFailedEvent>()
             .init_asset::<Atlas>()
             .init_asset::<SkeletonJson>()
@@ -235,14 +224,14 @@ impl Plugin for SpinePlugin {
     }
 }
 
-/// A live Spine [`SkeletonController`] [`Component`], ready to be manipulated.
+/// A live Spine [`SpineSkeletonState`] [`Component`], ready to be manipulated.
 ///
 /// This component does not exist immediately when an entity is spawned with
 /// [`SkeletonDataHandle`], since Spine assets may not yet be loaded. Querying for this component
 /// type guarantees that all entities containing it have a Spine rig that is ready to use.
-#[derive(Component, Reflect)]
+#[derive(Component, Reflect, Deref, DerefMut)]
 #[reflect(Component, from_reflect = false)]
-pub struct Spine(#[reflect(ignore)] pub SkeletonController);
+pub struct Spine(#[reflect(ignore)] pub SpineSkeletonState);
 
 /// When loaded, a [`Spine`] entity has children entities attached to it, each containing this
 /// component.
@@ -310,20 +299,6 @@ pub enum SpineMeshState {
     Renderable { info: SpineMaterialInfo },
 }
 
-impl core::ops::Deref for Spine {
-    type Target = SkeletonController;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl core::ops::DerefMut for Spine {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-
 /// Settings for how this Spine updates and renders.
 ///
 /// Typically set alongside [`SkeletonDataHandle`] when spawning an entity.
@@ -365,7 +340,7 @@ pub enum SpineDrawer {
     Separated,
     /// Combine multiple slots into a single mesh.
     ///
-    /// The default, and most performanent drawer method. Suitable for most use cases.
+    /// The default, and fastest drawer method. Suitable for most use cases.
     Combined,
     /// Do not update meshes at all.
     None,
@@ -394,8 +369,8 @@ impl SpineSettings {
 /// A [`Message`] sent when a skeleton has initialized.
 ///
 /// Initialization uses deferred commands. Systems reading this message in [`SpineSet::OnReady`]
-/// run after those commands are applied, so the entity's [`Spine`] component, mesh helpers, and
-/// optional bone helpers are available before its first [`SkeletonController`] update.
+/// can configure the [`Spine`] component and optional bones before the first tick.
+/// Mesh children are allocated later, in [`SpineSystem::UpdateMeshes`].
 #[derive(Debug, Clone, Message)]
 pub struct SpineReadyEvent {
     /// The entity containing the [`Spine`] component.
@@ -403,6 +378,7 @@ pub struct SpineReadyEvent {
     /// A list of all bones (if spawned, see [`SpineBone`]).
     pub bones: HashMap<String, Entity>,
 }
+
 #[allow(clippy::too_many_arguments)]
 fn spine_load(
     mut skeleton_data_assets: ResMut<Assets<SkeletonData>>,
@@ -421,10 +397,14 @@ fn spine_load(
     path_resolver: Res<SpineTexturePathResolver>,
     mut previous_texture_revision: Local<Option<u64>>,
 ) {
-    let skeleton_data_changed = skeleton_data_events.read().next().is_some();
-    let json_changed = json_events.read().next().is_some();
-    let binary_changed = binary_events.read().next().is_some();
-    let image_changed = image_events.read().next().is_some();
+    let dependencies_changed = !skeleton_data_events.is_empty()
+        || !json_events.is_empty()
+        || !binary_events.is_empty()
+        || !image_events.is_empty();
+    skeleton_data_events.clear();
+    json_events.clear();
+    binary_events.clear();
+    image_events.clear();
     let mut changed_atlases = HashSet::new();
     let mut removed_atlases = HashSet::new();
     for event in atlas_events.read() {
@@ -442,13 +422,8 @@ fn spine_load(
             AssetEvent::Unused { .. } => {}
         }
     }
-    let dependency_assets_changed = skeleton_data_changed
-        || !changed_atlases.is_empty()
-        || !removed_atlases.is_empty()
-        || json_changed
-        || binary_changed
-        || image_changed;
-
+    let dependency_assets_changed =
+        dependencies_changed || !changed_atlases.is_empty() || !removed_atlases.is_empty();
     let reset_paths = if dependency_assets_changed {
         spine_textures.clear_successfully_loaded(&asset_server)
     } else {
@@ -477,7 +452,7 @@ fn spine_load(
     for failure in terminal_failures.read() {
         terminal_failure_received = true;
         error!(
-            id = ?failure.id,
+            target: "spine_bevy", id = ?failure.id,
             path = %failure.path,
             error = %failure.error,
             "Spine asset failed terminally"
@@ -488,11 +463,7 @@ fn spine_load(
     let textures_changed = previous_texture_revision
         .replace(texture_revision)
         .is_none_or(|previous| previous != texture_revision);
-    if !dependency_assets_changed
-        && !textures_changed
-        && !terminal_failure_received
-        && reset_paths.is_empty()
-    {
+    if !dependency_assets_changed && !textures_changed && !terminal_failure_received {
         return;
     }
 
@@ -504,7 +475,9 @@ fn spine_load(
             status,
             ..
         } = skeleton_data_asset;
-        if skeleton_data_has_terminal_failure(skeleton_data_asset, &asset_server, &spine_textures) {
+        if dependency_paths(skeleton_data_asset, &asset_server)
+            .any(|path| spine_textures.has_terminal_failure(&path))
+        {
             status_updates.push((id, SkeletonDataStatus::Failed, None));
             continue;
         }
@@ -521,7 +494,7 @@ fn spine_load(
 
         let atlas_ready = match spine_textures.atlas_status(atlas_handle) {
             Some(SpineAtlasStatus::Loaded) => true,
-            Some(SpineAtlasStatus::Loading) => atlas.atlas.pages.first().is_none(),
+            Some(SpineAtlasStatus::Loading) => atlas.atlas.pages.is_empty(),
             Some(SpineAtlasStatus::Failed) => {
                 error!(
                     atlas = ?atlas_handle,
@@ -530,7 +503,7 @@ fn spine_load(
                 status_updates.push((id, SkeletonDataStatus::Failed, None));
                 continue;
             }
-            None if atlas.atlas.pages.first().is_none() => true,
+            None if atlas.atlas.pages.is_empty() => true,
             None => {
                 trace!(
                     atlas = ?atlas_handle,
@@ -614,7 +587,8 @@ fn reset_skeleton_data_statuses(
         .filter_map(|(id, skeleton_data)| {
             (matches!(skeleton_data.status, SkeletonDataStatus::Failed)
                 && reset_paths.iter().any(|path| {
-                    skeleton_data_uses_path(skeleton_data, asset_server, path)
+                    dependency_paths(skeleton_data, asset_server)
+                        .any(|dependency| dependency == *path)
                         || spine_textures.atlas_uses_path(&skeleton_data.atlas_handle, path)
                 }))
             .then_some(id)
@@ -628,11 +602,10 @@ fn reset_skeleton_data_statuses(
     }
 }
 
-fn skeleton_data_has_terminal_failure(
+fn dependency_paths<'a>(
     skeleton_data: &SkeletonData,
-    asset_server: &AssetServer,
-    spine_textures: &SpineTextures,
-) -> bool {
+    asset_server: &'a AssetServer,
+) -> impl Iterator<Item = AssetPath<'a>> + 'a {
     [
         skeleton_data.atlas_handle.id().untyped(),
         match &skeleton_data.kind {
@@ -641,25 +614,7 @@ fn skeleton_data_has_terminal_failure(
         },
     ]
     .into_iter()
-    .filter_map(|id| asset_server.get_path(id))
-    .any(|path| spine_textures.has_terminal_failure(&path))
-}
-
-fn skeleton_data_uses_path(
-    skeleton_data: &SkeletonData,
-    asset_server: &AssetServer,
-    path: &AssetPath<'_>,
-) -> bool {
-    [
-        skeleton_data.atlas_handle.id().untyped(),
-        match &skeleton_data.kind {
-            SkeletonDataKind::JsonFile(handle) => handle.id().untyped(),
-            SkeletonDataKind::BinaryFile(handle) => handle.id().untyped(),
-        },
-    ]
-    .into_iter()
-    .filter_map(|id| asset_server.get_path(id))
-    .any(|dependency_path| dependency_path == *path)
+    .filter_map(move |id| asset_server.get_path(id))
 }
 
 #[derive(Component)]
@@ -727,9 +682,7 @@ fn spine_initialize(
                 if let Some(crossfades) = crossfades {
                     crossfades.apply(&mut animation_state_data);
                 }
-                let controller =
-                    SkeletonController::new(skeleton_data.clone(), Arc::new(animation_state_data));
-                let render_layers = render_layers.cloned();
+                let controller = SpineSkeletonState::new(Arc::new(animation_state_data));
                 let mut bones = HashMap::new();
                 let Ok(mut entity_commands) = commands.get_entity(spine_entity) else {
                     warn!(
@@ -741,7 +694,6 @@ fn spine_initialize(
 
                 entity_commands
                     .with_children(|parent| {
-                        let render_layers_for_children = render_layers.clone();
                         let mut spine_meshes_commands = parent.spawn((
                             Name::new("spine_meshes"),
                             SpineHelperOf(spine_entity),
@@ -753,7 +705,7 @@ fn spine_initialize(
                             ViewVisibility::default(),
                         ));
 
-                        if let Some(render_layers) = &render_layers_for_children {
+                        if let Some(render_layers) = render_layers {
                             spine_meshes_commands.insert(render_layers.clone());
                         }
                         if settings.spawn_bone_entities {
@@ -769,7 +721,7 @@ fn spine_initialize(
                                     parent,
                                     &controller.skeleton,
                                     bone.data,
-                                    render_layers_for_children.as_ref(),
+                                    render_layers,
                                     &mut bones,
                                 );
                             }
@@ -791,21 +743,18 @@ fn spawn_bones(
     bone_parent: Option<SpineBoneParent>,
     spawner: &mut ChildSpawnerCommands<'_>,
     skeleton: &Skeleton,
-    bone: BoneHandle,
+    id: BoneHandle,
     render_layers: Option<&RenderLayers>,
     bones: &mut HashMap<String, Entity>,
 ) {
-    let id = bone;
     let bone = &skeleton.bones[id.index()];
     let pose = bone.applied();
     let name = &skeleton.data().bones[id.index()].name;
-    let mut transform = Transform::default();
-    transform.translation.x = pose.x;
-    transform.translation.y = pose.y;
-    transform.translation.z = 0.;
-    transform.rotation = Quat::from_axis_angle(Vec3::Z, pose.rotation.to_radians());
-    transform.scale.x = pose.scale_x;
-    transform.scale.y = pose.scale_y;
+    let transform = Transform {
+        translation: Vec3::new(pose.x, pose.y, 0.),
+        rotation: Quat::from_rotation_z(pose.rotation.to_radians()),
+        scale: Vec3::new(pose.scale_x, pose.scale_y, 1.),
+    };
     let mut bone_entity_commands = spawner.spawn((
         Name::new(format!("spine_bone ({})", name)),
         SpineHelperOf(spine_entity),
@@ -857,7 +806,7 @@ mod mesh_tests;
 pub mod textures;
 pub mod prelude {
     pub use super::{
-        Crossfades, SkeletonController, SkeletonData, SkeletonDataHandle, Spine,
+        Crossfades, SkeletonData, SkeletonDataHandle, Spine, SpineAlwaysPose,
         SpineAssetLoadFailedEvent, SpineBone, SpineDirectMaterial2dPlugin, SpineMesh,
         SpineMeshState, SpinePlugin, SpineReadyEvent, SpineSet, SpineSettings, SpineSystem,
         SpineTexturePathResolver,

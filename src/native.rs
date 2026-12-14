@@ -4,7 +4,7 @@
 use crate::Spine;
 use bevy::prelude::*;
 use spine_runtime::{
-    AnimationState, AnimationStateData, Physics, Skeleton, SkeletonData,
+    AnimationState, AnimationStateData, Physics, Skeleton,
     animation::{Event as SpineEvent, state::StateEvent},
     render::SkeletonRenderer,
 };
@@ -15,7 +15,9 @@ use std::sync::Arc;
 pub struct SpineSkeletonState {
     pub skeleton: Skeleton,
     pub animation_state: AnimationState,
+    /// Commands from the last rendered pose, retained between frames.
     pub renderer: SkeletonRenderer,
+    /// Keyframes accumulated until [`drain_spine_events`] runs.
     pub events: Vec<SpineEvent>,
     /// One mesh per peak command, index-parallel with children and materials.
     #[cfg(not(feature = "game"))]
@@ -27,9 +29,11 @@ pub struct SpineSkeletonState {
     #[cfg(not(feature = "game"))]
     pub children: Vec<Entity>,
 }
+
 impl SpineSkeletonState {
-    pub fn new(data: Arc<SkeletonData>, state_data: Arc<AnimationStateData>) -> Self {
-        let mut skeleton = Skeleton::new(data);
+    /// Use the same immutable data for both the skeleton and its tracks.
+    pub fn new(state_data: Arc<AnimationStateData>) -> Self {
+        let mut skeleton = Skeleton::new(Arc::clone(state_data.data()));
         skeleton.update_world_transform(Physics::None);
         Self {
             skeleton,
@@ -46,6 +50,8 @@ impl SpineSkeletonState {
             children: Vec::new(),
         }
     }
+
+    /// Advance the tracks and apply the new pose, leaving geometry generation to the renderer.
     pub fn update(&mut self, dt: f32, physics: Physics) {
         self.animation_state.update(dt);
         self.animation_state
@@ -54,6 +60,8 @@ impl SpineSkeletonState {
         self.skeleton.update_world_transform(physics);
     }
 }
+
+/// A track lifecycle or authored event emitted by an animation state.
 #[derive(Message, Debug, Clone)]
 pub struct SpineStateEvent {
     /// The skeleton entity.
