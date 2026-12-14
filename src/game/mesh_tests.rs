@@ -60,6 +60,20 @@ fn finite_track_resets_before_removal_while_hidden() {
 }
 
 #[test]
+fn disabled_cache_keeps_hidden_gameplay_bones_current() {
+    let (mut app, root) = hidden_track(f32::MAX);
+    app.update();
+    app.update();
+    app.world_mut()
+        .entity_mut(root)
+        .insert(SpinePoseCache::Disabled);
+    app.update();
+    let spine = app.world().get::<Spine>(root).unwrap();
+    assert_eq!(spine.skeleton.bones[0].applied().world_x, 75.);
+    assert_eq!(spine.events.len(), 1);
+}
+
+#[test]
 fn hidden_track_advances_events_then_reposes_and_paused_edits_invalidate_geometry() {
     let (mut app, root) = hidden_track(f32::MAX);
     let x = |app: &App| {
@@ -71,7 +85,8 @@ fn hidden_track_advances_events_then_reposes_and_paused_edits_invalidate_geometr
         app.world()
             .get::<SpineMeshesUpdateState>(root)
             .unwrap()
-            .write
+            .pending_draws
+            .is_some()
     };
     app.update();
     assert!(wrote(&app));
@@ -217,14 +232,13 @@ fn direct_mesh_pool_draws_immediately_and_reuses_peak_capacity() {
     assert_eq!(meshes.iter(app.world()).count(), 0);
     let mut regular = app.world_mut().query_filtered::<&Mesh2d, With<SpineMesh>>();
     let mesh = regular.single(app.world()).unwrap();
-    assert!(
-        app.world()
-            .resource::<Assets<Mesh>>()
-            .get(&mesh.0)
-            .unwrap()
-            .count_vertices()
-            > 0
-    );
+    let asset = app.world().resource::<Assets<Mesh>>().get(&mesh.0).unwrap();
+    let Some(VertexAttributeValues::Float32x4(colors)) = asset.attribute(Mesh::ATTRIBUTE_COLOR)
+    else {
+        panic!("missing light tints");
+    };
+    assert_eq!(&colors[..4], &[[1.; 4]; 4]);
+    assert_eq!(&colors[4..], &[[1., 0., 0., 1.]; 4]);
     let mut settings = app.world_mut().get_mut::<SpineSettings>(root).unwrap();
     settings.direct_2d_rendering = true;
     settings.drawer = SpineDrawer::Separated;

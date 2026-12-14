@@ -268,8 +268,8 @@ pub struct SpineMeshes;
 #[derive(Component, Default, Clone, Copy)]
 struct SpineMeshesUpdateState {
     direct_pool: bool,
-    has_renderable_geometry: bool,
-    write: bool,
+    // None retains the pool as-is. Some(0) hides all its children.
+    pending_draws: Option<usize>,
     pose_deferred: bool,
     initialized: bool,
 }

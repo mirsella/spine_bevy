@@ -91,11 +91,11 @@ fn write_float32x2_attribute(mesh: &mut Mesh, attribute: MeshVertexAttribute, va
     }
 }
 
-fn write_float32x4_attribute(mesh: &mut Mesh, attribute: MeshVertexAttribute, values: &[[f32; 4]]) {
+fn swap_tints(mesh: &mut Mesh, attribute: MeshVertexAttribute, values: &mut Vec<[f32; 4]>) {
     if let Some(VertexAttributeValues::Float32x4(existing)) = mesh.attribute_mut(attribute) {
-        values.clone_into(existing);
+        std::mem::swap(existing, values);
     } else {
-        mesh.insert_attribute(attribute, values.to_vec());
+        mesh.insert_attribute(attribute, std::mem::take(values));
     }
 }
 
@@ -123,11 +123,12 @@ pub(super) fn prepare_geometry(
     roots
         .par_iter_mut()
         .for_each(|(mut spine, settings, visible, mut state)| {
-            state.write = !state.initialized
+            let refresh = !state.initialized
                 || spine.is_changed()
                 || settings.is_changed()
                 || (state.pose_deferred && visible.is_changed());
-            if !state.write {
+            if !refresh {
+                state.pending_draws = None;
                 return;
             }
             let controller = &mut spine.bypass_change_detection().0;
@@ -147,7 +148,7 @@ pub(super) fn prepare_geometry(
                 }
                 SpineDrawer::None => &[],
             };
-            state.has_renderable_geometry = !draws.is_empty();
+            state.pending_draws = Some(draws.len());
             state.initialized = true;
         });
 }
@@ -158,18 +159,18 @@ pub(super) fn prepare_geometry(
 pub(super) fn grow_pool(
     mut commands: Commands,
     groups: Query<(Entity, &ChildOf, Option<&Children>, Option<&RenderLayers>), With<SpineMeshes>>,
-    mut roots: Query<(&Spine, &SpineSettings, &mut SpineMeshesUpdateState)>,
+    mut roots: Query<(&SpineSettings, &mut SpineMeshesUpdateState)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut layout: Local<Option<Handle<Mesh>>>,
 ) {
     for (group, parent, children, layers) in &groups {
         let spine_entity = parent.parent();
-        let Ok((spine, settings, mut state)) = roots.get_mut(spine_entity) else {
+        let Ok((settings, mut state)) = roots.get_mut(spine_entity) else {
             continue;
         };
-        if !state.write || !state.has_renderable_geometry {
+        let Some(count) = state.pending_draws.filter(|&n| n > 0) else {
             continue;
-        }
+        };
         let mut capacity = children.map_or(0, |c| c.len());
         if state.direct_pool != settings.direct_2d_rendering {
             // Handles and render components belong to one backend. Replace
@@ -180,7 +181,7 @@ pub(super) fn grow_pool(
             }
             state.direct_pool = settings.direct_2d_rendering;
         }
-        for index in capacity..spine.renderer.commands().len() {
+        for index in capacity..count {
             let handle = if settings.direct_2d_rendering {
                 layout
                     .get_or_insert_with(|| meshes.add(direct_render::layout_mesh()))
@@ -269,9 +270,10 @@ pub(super) fn write_geometry(
         let Ok((spine, handle, state)) = roots.get(parent.parent()) else {
             continue;
         };
-        if !state.write {
+        let Some(count) = state.pending_draws else {
             continue;
-        }
+        };
+        let draws = &spine.renderer.commands()[..count];
         let atlas = data
             .get(&handle.0)
             .and_then(|d| atlases.get(&d.atlas_handle));
@@ -280,11 +282,7 @@ pub(super) fn write_geometry(
             else {
                 continue;
             };
-            let draw = spine
-                .renderer
-                .commands()
-                .get(index)
-                .filter(|d| state.has_renderable_geometry && !d.indices.is_empty());
+            let draw = draws.get(index).filter(|d| !d.indices.is_empty());
             let draw = draw.and_then(|d| {
                 let count = d.num_vertices();
                 if d.positions.len() != 2 * count
@@ -326,11 +324,12 @@ pub(super) fn write_geometry(
             } else if let Some(asset) = meshes.get_mut(&mesh.handle).as_deref_mut() {
                 let vertices = draw.positions.as_chunks::<2>().0;
                 let uvs = draw.uvs.as_chunks::<2>().0;
-                buffers.colors.clear();
-                buffers.dark.clear();
-                for (color, dark) in tints(draw, pma) {
-                    buffers.colors.push(color);
-                    buffers.dark.push(dark);
+                let MeshTints { colors, dark } = &mut *buffers;
+                colors.clear();
+                dark.clear();
+                for (light, shadow) in tints(draw, pma) {
+                    colors.push(light);
+                    dark.push(shadow);
                 }
                 write_mesh_indices(asset, draw);
                 write_float32x2_attribute(
@@ -340,8 +339,8 @@ pub(super) fn write_geometry(
                 );
                 write_zero_normals(asset, vertices.len());
                 write_float32x2_attribute(asset, Mesh::ATTRIBUTE_UV_0, uvs);
-                write_float32x4_attribute(asset, Mesh::ATTRIBUTE_COLOR, &buffers.colors);
-                write_float32x4_attribute(asset, DARK_COLOR_ATTRIBUTE, &buffers.dark);
+                swap_tints(asset, Mesh::ATTRIBUTE_COLOR, colors);
+                swap_tints(asset, DARK_COLOR_ATTRIBUTE, dark);
             } else {
                 error!(?entity, "missing Spine mesh asset");
                 *visibility = Visibility::Hidden;

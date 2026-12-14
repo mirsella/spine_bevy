@@ -11,6 +11,7 @@ use bevy::{
     prelude::*,
     render::{
         Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderSystems,
+        camera::{DirtySpecializationSystems, DirtySpecializations},
         render_asset::RenderAssets,
         render_phase::{
             AddRenderCommand, DrawFunctions, PhaseItem, RenderCommand, RenderCommandResult,
@@ -93,7 +94,27 @@ impl Plugin for SpineDirectRenderPlugin {
             render
                 .init_gpu_resource::<Geometry>()
                 .add_systems(ExtractSchedule, extract)
+                .add_systems(
+                    ExtractSchedule,
+                    refresh_revealed_draws.in_set(DirtySpecializationSystems::CheckForChanges),
+                )
                 .add_systems(Render, upload.in_set(RenderSystems::PrepareResources));
+        }
+    }
+}
+
+// Bevy skips material specialization while every instance is culled. A pooled
+// draw can change blend mode in that interval without changing its layout mesh.
+#[allow(clippy::type_complexity)]
+fn refresh_revealed_draws(
+    draws: Extract<
+        Query<(Entity, &ViewVisibility), (With<SpineDirectMesh>, Changed<ViewVisibility>)>,
+    >,
+    mut dirty: ResMut<DirtySpecializations>,
+) {
+    for (entity, visibility) in &draws {
+        if visibility.get() {
+            dirty.changed_renderables.insert(entity.into());
         }
     }
 }
@@ -260,13 +281,24 @@ mod tests {
     use bevy::{ecs::schedule::ScheduleLabel, render::extract_plugin::ExtractPlugin};
 
     #[test]
-    fn extraction_rebases_indices_after_hiding_and_revealing_a_mesh() {
+    fn revealing_a_mesh_rebases_indices_and_refreshes_its_material() {
         let mut app = App::new();
         app.add_plugins(ExtractPlugin::default());
         let render = app.get_sub_app_mut(RenderApp).unwrap();
         render
             .init_resource::<Geometry>()
-            .add_systems(ExtractSchedule, extract);
+            .init_resource::<DirtySpecializations>()
+            .add_systems(
+                ExtractSchedule,
+                (
+                    extract,
+                    (
+                        bevy::render::camera::clear_dirty_specializations,
+                        refresh_revealed_draws,
+                    )
+                        .chain(),
+                ),
+            );
         render.update_schedule = Some(Render.intern());
         let source = || SpineDirectMesh {
             vertices: vec![bytemuck::Zeroable::zeroed(); 3],
@@ -276,19 +308,24 @@ mod tests {
             .world_mut()
             .spawn((source(), ViewVisibility::VISIBLE))
             .id();
-        app.world_mut().spawn((source(), ViewVisibility::VISIBLE));
-        for (visibility, expected) in [(true, 2), (false, 1), (true, 2)] {
+        let other = app
+            .world_mut()
+            .spawn((source(), ViewVisibility::VISIBLE))
+            .id();
+        for (frame, (visibility, expected)) in
+            [(true, 2), (false, 1), (true, 2)].into_iter().enumerate()
+        {
             *app.world_mut().get_mut::<ViewVisibility>(entity).unwrap() = if visibility {
                 ViewVisibility::VISIBLE
             } else {
                 ViewVisibility::HIDDEN
             };
             app.update();
-            let geometry = app
-                .get_sub_app(RenderApp)
-                .unwrap()
-                .world()
-                .resource::<Geometry>();
+            let world = app.get_sub_app(RenderApp).unwrap().world();
+            let dirty = &world.resource::<DirtySpecializations>().changed_renderables;
+            assert_eq!(dirty.contains(&MainEntity::from(entity)), visibility);
+            assert_eq!(dirty.contains(&MainEntity::from(other)), frame == 0);
+            let geometry = world.resource::<Geometry>();
             assert_eq!(geometry.ranges.len(), expected);
             assert_eq!(
                 geometry.ranges.contains_key(&MainEntity::from(entity)),
