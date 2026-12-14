@@ -208,7 +208,7 @@ impl Plugin for SpinePlugin {
                     ApplyDeferred
                         .after(SpineSystem::Initialize)
                         .before(SpineSet::OnReady),
-                    (crate::tick_spine_skeletons, crate::drain_spine_events)
+                    (mesh::tick_spine_skeletons, crate::drain_spine_events)
                         .chain()
                         .in_set(SpineSystem::UpdateAnimation),
                     (
@@ -273,9 +273,16 @@ pub struct SpineMeshes;
 struct SpineMeshesUpdateState {
     has_renderable_geometry: bool,
     write: bool,
+    dirty: bool,
+    pose_deferred: bool,
     // `None` means no mesh update has been attempted yet.
     culled_frames: Option<u32>,
 }
+
+/// Keep bone and slot poses current even when the renderer is culled. Use on
+/// skeletons whose poses drive other entities between animation and rendering.
+#[derive(Component, Default)]
+pub struct SpineAlwaysPose;
 
 /// Marker component for child entities containing [`Mesh`] components for Spine rendering.
 ///

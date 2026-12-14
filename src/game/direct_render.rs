@@ -12,8 +12,9 @@ use bevy::{
             RenderCommandResult, SetItemPipeline, TrackedRenderPass, ViewSortedRenderPhases,
         },
         render_resource::{
-            Buffer, BufferDescriptor, BufferUsages, IndexFormat, PipelineCache, PrimitiveTopology,
-            SpecializedMeshPipelines, TextureFormat, VertexAttribute, VertexFormat, VertexStepMode,
+            Buffer, BufferDescriptor, BufferUsages, CachedRenderPipelineId, IndexFormat,
+            PipelineCache, PrimitiveTopology, SpecializedMeshPipelines, TextureFormat,
+            VertexAttribute, VertexFormat, VertexStepMode,
         },
         renderer::{RenderDevice, RenderQueue},
         sync_component::{SyncComponent, SyncComponentPlugin},
@@ -224,10 +225,16 @@ impl Plugin for SpineDirectRenderPlugin {
         render_app
             .init_resource::<SpineDirectMeshLayout>()
             .init_resource::<SpineDirectMeshBuffers>()
+            .init_resource::<ColdSpinePipelines>()
             .add_systems(ExtractSchedule, extract_spine_direct_meshes)
             .add_systems(
                 Render,
-                prepare_spine_direct_mesh_buffers.in_set(RenderSystems::PrepareResources),
+                (
+                    prepare_spine_direct_mesh_buffers.in_set(RenderSystems::PrepareResources),
+                    finish_visible_pipelines
+                        .after(RenderSystems::Queue)
+                        .before(RenderSystems::Render),
+                ),
             );
     }
 }
@@ -269,7 +276,16 @@ fn prepare_spine_direct_mesh_buffers(
     render_queue: Res<RenderQueue>,
     mut buffers: ResMut<SpineDirectMeshBuffers>,
     meshes: Query<(&MainEntity, &SpineDirectMesh)>,
+    changed: Query<(), Changed<SpineDirectMesh>>,
+    mut removed: RemovedComponents<SpineDirectMesh>,
 ) {
+    // Transforms and material changes don't affect the packed local vertices.
+    // Removing even one mesh invalidates the ranges of the following meshes.
+    let unchanged = removed.is_empty() && changed.is_empty();
+    removed.clear();
+    if unchanged {
+        return;
+    }
     buffers.prepare(&render_device, &render_queue, meshes.iter());
 }
 
@@ -372,11 +388,33 @@ impl SpineDirectMeshBuffers {
     }
 }
 
+#[derive(Resource, Default)]
+struct ColdSpinePipelines(Vec<CachedRenderPipelineId>);
+
+// Only wait on variants actually needed for this frame. Queue all views and
+// materials first so their compilation jobs can run together. Bevy handles
+// ordinary shader load failures and retries via the normal pipeline cache.
+fn finish_visible_pipelines(
+    mut cold: ResMut<ColdSpinePipelines>,
+    mut cache: ResMut<PipelineCache>,
+) {
+    if cold.0.is_empty() {
+        return;
+    }
+    let start = bevy::platform::time::Instant::now();
+    let count = cold.0.len();
+    for id in cold.0.drain(..) {
+        cache.block_on_render_pipeline(id);
+    }
+    debug!(count, elapsed = ?start.elapsed(), "finished visible Spine pipeline compilation");
+}
+
 #[allow(clippy::too_many_arguments)]
 fn queue_spine_direct_material2d_meshes<M: Material2d>(
     material2d_pipeline: Res<Material2dPipeline<M>>,
     mut pipelines: ResMut<SpecializedMeshPipelines<Material2dPipeline<M>>>,
     pipeline_cache: Res<PipelineCache>,
+    mut cold: ResMut<ColdSpinePipelines>,
     render_materials: Res<RenderAssets<PreparedMaterial2d<M>>>,
     mut render_mesh_instances: ResMut<RenderMesh2dInstances>,
     render_material_instances: Res<RenderMaterial2dInstances<M>>,
@@ -485,6 +523,10 @@ fn queue_spine_direct_material2d_meshes<M: Material2d>(
                 }
             };
 
+            if pipeline_cache.get_render_pipeline(pipeline).is_none() && !cold.0.contains(&pipeline)
+            {
+                cold.0.push(pipeline);
+            }
             transparent_phase.add_retained(SrgbTransparent2d {
                 entity: (Entity::PLACEHOLDER, *visible_entity),
                 draw_function,

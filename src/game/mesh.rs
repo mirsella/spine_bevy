@@ -1,5 +1,74 @@
 use super::*;
-use spine_runtime::render::{RenderCommand, RenderOptions};
+use spine_runtime::{
+    Physics,
+    render::{RenderCommand, RenderOptions},
+};
+
+// Only a single, fully weighted, uninterrupted track can be sampled at an
+// arbitrary time without losing a mix, a constraint step or a final pose.
+fn simple_track(spine: &Spine) -> Option<&spine_runtime::TrackEntry> {
+    let state = &spine.animation_state;
+    if state.tracks().len() != 1 || !spine.skeleton.data().constraints.is_empty() {
+        return None;
+    }
+    state.current(0).filter(|track| {
+        track.alpha == 1.0
+            && track.delay <= 0.0
+            && track.track_time < track.track_end
+            && track.mixing_from.is_none()
+            && track.next.is_none()
+            && !track.is_empty_animation()
+    })
+}
+
+#[allow(clippy::type_complexity)]
+pub(super) fn tick_spine_skeletons(
+    time: Res<Time>,
+    mut query: Query<(
+        &mut Spine,
+        Option<&SpineSettings>,
+        Option<&Visibility>,
+        Option<&InheritedVisibility>,
+        Option<&mut SpineMeshesUpdateState>,
+        Has<SpineAlwaysPose>,
+    )>,
+) {
+    let dt = time.delta_secs();
+    query.par_iter_mut().for_each(
+        |(mut spine, settings, visibility, inherited, mut state, always_pose)| {
+            if !always_pose
+                && !spine.is_changed()
+                && let (Some(settings), Some(state)) = (settings, state.as_deref_mut())
+                && !settings.spawn_bone_entities
+                && state.culled_frames.is_some()
+                && let Some(track) = simple_track(&spine)
+            {
+                let paused = spine.animation_state.time_scale == 0.0 || track.time_scale == 0.0;
+                let culled = !settings.update_meshes_when_invisible
+                    && (visibility == Some(&Visibility::Hidden)
+                        || (visibility == Some(&Visibility::Inherited)
+                            && inherited.is_some_and(|v| !v.get()))
+                        || state.culled_frames > Some(0));
+                if paused || culled {
+                    // Keep clocks and event delivery live, without invalidating the
+                    // mesh for an unchanged paused pose.
+                    let controller = &mut spine.bypass_change_detection().0;
+                    controller.animation_state.update(dt);
+                    controller
+                        .animation_state
+                        .apply_events(&mut controller.events);
+                    controller.skeleton.update(dt);
+                    state.pose_deferred |= !paused;
+                    return;
+                }
+            }
+            if let Some(mut state) = state {
+                state.pose_deferred = false;
+            }
+            spine.update(dt, Physics::Update);
+        },
+    );
+}
 
 fn write_spine_mesh_aabb(
     commands: &mut Commands,
@@ -54,7 +123,8 @@ fn write_zero_normals(mesh: &mut Mesh, vertex_count: usize) {
 pub(super) fn prepare_geometry(
     mut roots: Query<(
         &mut Spine,
-        &SpineSettings,
+        Ref<SpineSettings>,
+        Ref<Visibility>,
         &InheritedVisibility,
         &Children,
         &mut SpineMeshesUpdateState,
@@ -62,12 +132,20 @@ pub(super) fn prepare_geometry(
     groups: Query<Option<&Children>, With<SpineMeshes>>,
     visibility: Query<&ViewVisibility, With<SpineMesh>>,
 ) {
-    roots
-        .par_iter_mut()
-        .for_each(|(mut spine, settings, inherited, children, mut state)| {
+    roots.par_iter_mut().for_each(
+        |(mut spine, settings, visible, inherited, children, mut state)| {
             state.write = false;
-            if !settings.update_meshes_when_invisible && state.culled_frames.is_some() {
-                if !inherited.get() {
+            state.dirty |= spine.is_changed() || settings.is_changed() || state.pose_deferred;
+            if !state.dirty {
+                return;
+            }
+            if !settings.update_meshes_when_invisible
+                && state.culled_frames.is_some()
+                && !visible.is_changed()
+            {
+                if *visible == Visibility::Hidden
+                    || (*visible == Visibility::Inherited && !inherited.get())
+                {
                     return;
                 }
                 if state.has_renderable_geometry
@@ -87,7 +165,14 @@ pub(super) fn prepare_geometry(
                     }
                 }
             }
-            let controller = &mut spine.0;
+            // A view can become visible after the tick, or request a periodic
+            // bounds refresh. Sample now without firing events a second time.
+            let controller = &mut spine.bypass_change_detection().0;
+            if state.pose_deferred {
+                controller.animation_state.pose(&mut controller.skeleton);
+                controller.skeleton.update_world_transform(Physics::None);
+                state.pose_deferred = false;
+            }
             controller.renderer.set_options(RenderOptions {
                 merge_colors: true,
                 vertex_ids: settings.drawer == SpineDrawer::Separated,
@@ -100,9 +185,11 @@ pub(super) fn prepare_geometry(
                 SpineDrawer::None => &[],
             };
             state.write = true;
+            state.dirty = false;
             state.culled_frames = Some(0);
             state.has_renderable_geometry = !draws.is_empty();
-        });
+        },
+    );
 }
 
 // Keep one helper per peak batch, not per slot. The deferred flush in the

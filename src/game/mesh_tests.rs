@@ -1,5 +1,94 @@
 use super::*;
 
+#[test]
+fn hidden_track_advances_events_then_reposes_and_paused_edits_invalidate_geometry() {
+    let atlas =
+        spine_runtime::Atlas::parse("page.png\nsize: 16,16\nsquare\nbounds: 0,0,16,16\n").unwrap();
+    let data = Arc::new(
+        atlas
+            .read_json(
+                br#"{
+        "skeleton":{"spine":"4.3.0"},
+        "bones":[{"name":"root"}],
+        "slots":[{"name":"slot","bone":"root","attachment":"square"}],
+        "skins":[{"name":"default","attachments":{"slot":{"square":{"width":16,"height":16}}}}],
+        "events":{"step":{}},
+        "animations":{"move":{
+            "bones":{"root":{"translate":[{"x":0},{"time":1,"x":100}]}},
+            "events":[{"time":0.4,"name":"step"}]
+        }}
+    }"#,
+            )
+            .unwrap(),
+    );
+    let mut controller =
+        SkeletonController::new(data.clone(), Arc::new(AnimationStateData::new(data)));
+    controller.animation_state.play(0, "move", true).unwrap();
+    let mut app = App::new();
+    let mut time = Time::<()>::default();
+    time.advance_by(std::time::Duration::from_millis(250));
+    app.insert_resource(time).add_systems(
+        Update,
+        (mesh::tick_spine_skeletons, mesh::prepare_geometry).chain(),
+    );
+    let root = app
+        .world_mut()
+        .spawn((
+            Spine(controller),
+            SpineSettings::default().without_bone_entities(),
+            SpineMeshesUpdateState::default(),
+            Visibility::Hidden,
+        ))
+        .id();
+    app.world_mut().spawn((SpineMeshes, ChildOf(root)));
+    let x = |app: &App| {
+        app.world().get::<Spine>(root).unwrap().skeleton.bones[0]
+            .applied()
+            .world_x
+    };
+    let wrote = |app: &App| {
+        app.world()
+            .get::<SpineMeshesUpdateState>(root)
+            .unwrap()
+            .write
+    };
+    app.update();
+    assert!(wrote(&app));
+    assert_eq!(x(&app), 25.);
+    app.update();
+    assert!(!wrote(&app));
+    assert_eq!(x(&app), 25.);
+    assert_eq!(app.world().get::<Spine>(root).unwrap().events.len(), 1);
+    app.world_mut().entity_mut(root).insert(Visibility::Visible);
+    app.update();
+    assert!(wrote(&app));
+    assert_eq!(x(&app), 75.);
+    assert_eq!(app.world().get::<Spine>(root).unwrap().events.len(), 1);
+    app.world_mut()
+        .get_mut::<SpineSettings>(root)
+        .unwrap()
+        .update_meshes_when_invisible = true;
+    app.world_mut()
+        .get_mut::<Spine>(root)
+        .unwrap()
+        .animation_state
+        .time_scale = 0.;
+    app.update();
+    app.update();
+    assert!(!wrote(&app));
+    assert_eq!(x(&app), 75.);
+    app.world_mut()
+        .get_mut::<Spine>(root)
+        .unwrap()
+        .animation_state
+        .current_mut(0)
+        .unwrap()
+        .track_time = 0.125;
+    app.update();
+    assert!(wrote(&app));
+    assert_eq!(x(&app), 12.5);
+}
+
 // Two slots that normally batch together; separating them exercises pool growth
 // without relying on an external atlas or on the render sub-app.
 #[test]

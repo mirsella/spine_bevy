@@ -54,13 +54,6 @@ impl SpineSkeletonState {
         self.skeleton.update_world_transform(physics);
     }
 }
-#[cfg(feature = "game")]
-pub fn tick_spine_skeletons(time: Res<Time>, mut query: Query<&mut Spine>) {
-    let dt = time.delta_secs();
-    query
-        .par_iter_mut()
-        .for_each(|mut sk| sk.update(dt, Physics::Update));
-}
 #[derive(Message, Debug, Clone)]
 pub struct SpineStateEvent {
     /// The skeleton entity.
@@ -89,7 +82,8 @@ pub fn drain_spine_events(
 ) {
     for (entity, mut sk) in &mut query {
         #[cfg(feature = "game")]
-        let state = &mut sk.0;
+        // Draining notifications is not a pose edit.
+        let state = &mut sk.bypass_change_detection().0;
         #[cfg(not(feature = "game"))]
         let Some(state) = sk.state.as_mut() else {
             continue;
