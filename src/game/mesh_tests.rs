@@ -1,7 +1,6 @@
 use super::*;
 
-#[test]
-fn hidden_track_advances_events_then_reposes_and_paused_edits_invalidate_geometry() {
+fn hidden_track(track_end: f32) -> (App, Entity) {
     let atlas =
         spine_runtime::Atlas::parse("page.png\nsize: 16,16\nsquare\nbounds: 0,0,16,16\n").unwrap();
     let data = Arc::new(
@@ -22,7 +21,11 @@ fn hidden_track_advances_events_then_reposes_and_paused_edits_invalidate_geometr
             .unwrap(),
     );
     let mut controller = SpineSkeletonState::new(Arc::new(AnimationStateData::new(data)));
-    controller.animation_state.play(0, "move", true).unwrap();
+    controller
+        .animation_state
+        .play(0, "move", true)
+        .unwrap()
+        .track_end = track_end;
     let mut app = App::new();
     let mut time = Time::<()>::default();
     time.advance_by(std::time::Duration::from_millis(250));
@@ -40,6 +43,25 @@ fn hidden_track_advances_events_then_reposes_and_paused_edits_invalidate_geometr
         ))
         .id();
     app.world_mut().spawn((SpineMeshes, ChildOf(root)));
+    (app, root)
+}
+
+#[test]
+fn finite_track_resets_before_removal_while_hidden() {
+    let (mut app, root) = hidden_track(0.5);
+    app.update();
+    app.update();
+    app.update();
+    app.world_mut().entity_mut(root).insert(Visibility::Visible);
+    app.update();
+    let spine = app.world().get::<Spine>(root).unwrap();
+    assert!(spine.animation_state.current(0).is_none());
+    assert_eq!(spine.skeleton.bones[0].applied().world_x, 0.);
+}
+
+#[test]
+fn hidden_track_advances_events_then_reposes_and_paused_edits_invalidate_geometry() {
+    let (mut app, root) = hidden_track(f32::MAX);
     let x = |app: &App| {
         app.world().get::<Spine>(root).unwrap().skeleton.bones[0]
             .applied()
@@ -187,6 +209,26 @@ fn direct_mesh_pool_draws_immediately_and_reuses_peak_capacity() {
         );
         assert!(app.world().resource::<Assets<Mesh>>().is_empty());
     }
+    let mut settings = app.world_mut().get_mut::<SpineSettings>(root).unwrap();
+    settings.direct_2d_rendering = false;
+    settings.drawer = SpineDrawer::Combined;
+    app.update();
+    assert_eq!(meshes.iter(app.world()).count(), 0);
+    let mut regular = app.world_mut().query_filtered::<&Mesh2d, With<SpineMesh>>();
+    let mesh = regular.single(app.world()).unwrap();
+    assert!(
+        app.world()
+            .resource::<Assets<Mesh>>()
+            .get(&mesh.0)
+            .unwrap()
+            .count_vertices()
+            > 0
+    );
+    let mut settings = app.world_mut().get_mut::<SpineSettings>(root).unwrap();
+    settings.direct_2d_rendering = true;
+    settings.drawer = SpineDrawer::Separated;
+    app.update();
+    assert_eq!(meshes.iter(app.world()).count(), 2);
     app.world_mut()
         .entity_mut(root)
         .remove::<SkeletonDataHandle>();

@@ -14,7 +14,8 @@ fn simple_track(spine: &Spine) -> Option<&spine_runtime::TrackEntry> {
     state.current(0).filter(|track| {
         track.alpha == 1.0
             && track.delay <= 0.0
-            && track.track_time < track.track_end
+            // A finite end needs one last zero-weight apply before removal.
+            && track.track_end == f32::MAX
             && track.mixing_from.is_none()
             && track.next.is_none()
             && !track.is_empty_animation()
@@ -197,18 +198,28 @@ pub(super) fn prepare_geometry(
 pub(super) fn grow_pool(
     mut commands: Commands,
     groups: Query<(Entity, &ChildOf, Option<&Children>, Option<&RenderLayers>), With<SpineMeshes>>,
-    roots: Query<(&Spine, &SpineSettings, &SpineMeshesUpdateState)>,
+    mut roots: Query<(&Spine, &SpineSettings, &mut SpineMeshesUpdateState)>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     for (group, parent, children, layers) in &groups {
         let spine_entity = parent.parent();
-        let Ok((spine, settings, state)) = roots.get(spine_entity) else {
+        let Ok((spine, settings, mut state)) = roots.get_mut(spine_entity) else {
             continue;
         };
         if !state.write || !state.has_renderable_geometry {
             continue;
         }
-        for index in children.map_or(0, |c| c.len())..spine.renderer.commands().len() {
+        let mut capacity = children.map_or(0, |c| c.len());
+        if state.direct_pool != settings.direct_2d_rendering {
+            // Handles and render components belong to one backend. Replace
+            // the entire pool, including dormant helpers, on a mode switch.
+            if capacity != 0 {
+                commands.entity(group).despawn_children();
+                capacity = 0;
+            }
+            state.direct_pool = settings.direct_2d_rendering;
+        }
+        for index in capacity..spine.renderer.commands().len() {
             let handle = if settings.direct_2d_rendering {
                 Handle::default()
             } else {

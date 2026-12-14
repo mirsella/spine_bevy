@@ -260,6 +260,7 @@ pub struct SpineMeshes;
 
 #[derive(Component, Default, Clone, Copy)]
 struct SpineMeshesUpdateState {
+    direct_pool: bool,
     has_renderable_geometry: bool,
     write: bool,
     dirty: bool,
